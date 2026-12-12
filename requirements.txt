@@ -7,7 +7,7 @@ PyNaCl
 davey>=0.1.6,<0.2
 
 # Audio/Video downloading (including the YouTube challenge scripts and runtime)
-yt-dlp[default,deno]>=2026.10.26
+yt-dlp[default,deno]>=2026.12.06
 
 # Music platform APIs and scrapers
 spotipy
