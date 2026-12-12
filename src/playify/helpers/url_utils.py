@@ -60,5 +60,10 @@ def parse_yt_dlp_error(error_string: str) -> tuple[str, str, str]:
         return ("🔒", "error.private.title", "error.private.description")
     if "video is unavailable" in error_lower:
         return ("❓", "error.unavailable.title", "error.unavailable.description")
+    if (
+        "requested format is not available" in error_lower
+        or "no video formats found" in error_lower
+    ):
+        return ("🎵", "error.playback_failed.title", "error.format_unavailable")
     # Default fallback for other access errors
     return ("🚫", "error.generic_access.title", "error.generic_access.description")

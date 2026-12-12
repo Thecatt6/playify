@@ -21,7 +21,8 @@ RUN ln -sf /usr/bin/python3.12 /usr/bin/python && \
 # requirements.lock is the frozen resolution of requirements.txt (transitive
 # dependencies included), so every rebuild installs the exact same set.
 COPY requirements.txt requirements.lock ./
-RUN pip install --no-cache-dir -r requirements.lock --break-system-packages
+RUN pip install --no-cache-dir -r requirements.lock --break-system-packages && \
+    deno --version
 
 COPY . .
 

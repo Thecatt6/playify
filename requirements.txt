@@ -6,8 +6,8 @@ PyNaCl
 # which discord.py 2.7.x does not call: the bot plays and nobody hears it.
 davey>=0.1.6,<0.2
 
-# Audio/Video downloading
-yt-dlp
+# Audio/Video downloading (including the YouTube challenge scripts and runtime)
+yt-dlp[default,deno]>=2026.10.26
 
 # Music platform APIs and scrapers
 spotipy
