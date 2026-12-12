@@ -8,6 +8,7 @@ error:
   extraction: "⚠️ Could Not Add Track"
   playback_failed:
     title: "Playback Failed"
+  format_unavailable: "No playable audio format was available for this track."
   generic_access:
     title: "⚠️ Access Denied"
     description: "The bot was blocked from accessing this video. This can happen with certain live streams or premieres."

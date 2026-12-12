@@ -14,14 +14,13 @@ async def fetch_video_info_with_retry(query: str, ydl_opts_override=None):
         logger.info(f"Using cached info for: {query[:50]}")
         return url_cache[cache_key]
 
+    # Let yt-dlp select the YouTube clients for the available runtime and cookies.
     base_ydl_opts = {
         "format": "bestaudio[acodec=opus]/bestaudio/best",
         "quiet": True,
-        "no_warnings": True,
         "no_color": True,
         "socket_timeout": 15,
         "source_address": "0.0.0.0",  # Force IPv4 to bypass VPS bot detection
-        "extractor_args": {"youtube": {"player_client": ["android", "ios"]}},
     }
     ydl_opts = {**base_ydl_opts, **(ydl_opts_override or {})}
 
@@ -188,41 +187,45 @@ async def play_silence_loop(guild_id: int):
         music_player.is_playing_silence = False
 
 
+async def get_request_voice_channel(
+    interaction: discord.Interaction,
+) -> discord.VoiceChannel | discord.StageChannel | None:
+    """Return the member's current voice channel or explain why it is required."""
+    guild_id = interaction.guild.id
+    member = interaction.guild.get_member(interaction.user.id)
+    if member and member.voice and member.voice.channel:
+        return member.voice.channel
+
+    is_kawaii = get_guild_state(guild_id).locale == Locale.EN_X_KAWAII
+    embed = Embed(
+        description=get_messages("error.no_voice_channel", guild_id),
+        color=0xFF9AA2 if is_kawaii else discord.Color.red(),
+    )
+    if interaction.response.is_done():
+        await interaction.followup.send(
+            embed=embed, ephemeral=True, silent=SILENT_MESSAGES
+        )
+    else:
+        await interaction.response.send_message(
+            embed=embed, ephemeral=True, silent=SILENT_MESSAGES
+        )
+    return None
+
+
 async def ensure_voice_connection(
     interaction: discord.Interaction,
 ) -> discord.VoiceClient | None:
-    """
-    Verifies and ensures the bot is connected to the user's voice channel.
-    Handles connecting, reconnecting, and promoting in stage channels.
-    This version includes a robust auto-recovery mechanism for "zombie" connections
-    and saves the playback state if a forced disconnect is needed.
-    Returns the voice client on success, None on failure.
-    """
+    """Connect to the member's voice channel, recovering a stale client if needed."""
     from .playback import play_audio
+
+    voice_channel = await get_request_voice_channel(interaction)
+    if voice_channel is None:
+        return None
 
     guild_id = interaction.guild.id
     state = get_guild_state(guild_id)
     music_player = state.music_player
-    state = get_guild_state(guild_id)
     is_kawaii = state.locale == Locale.EN_X_KAWAII
-
-    member = interaction.guild.get_member(interaction.user.id)
-    if not member or not member.voice or not member.voice.channel:
-        embed = Embed(
-            description=get_messages("error.no_voice_channel", guild_id),
-            color=0xFF9AA2 if is_kawaii else discord.Color.red(),
-        )
-        if interaction.response.is_done():
-            await interaction.followup.send(
-                embed=embed, ephemeral=True, silent=SILENT_MESSAGES
-            )
-        else:
-            await interaction.response.send_message(
-                embed=embed, ephemeral=True, silent=SILENT_MESSAGES
-            )
-        return None
-
-    voice_channel = member.voice.channel
     vc = interaction.guild.voice_client
 
     # --- ZOMBIE DETECTION & STATE SYNC ---

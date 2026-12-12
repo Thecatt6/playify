@@ -8,6 +8,7 @@ error:
   extraction: "(ﾉ><)ﾉ I couldn't add that one!"
   playback_failed:
     title: "Oh noes, it didn't play..."
+  format_unavailable: "Aww, I couldn't find a playable audio format for this track."
   generic_access:
     title: "Access Denied! (・`m´・)"
     description: "A big wall is blocking me from this video! I can't get through ＞︿＜ ..."

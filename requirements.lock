@@ -10,7 +10,7 @@
 #       --report /tmp/lock-report.json -r requirements.txt
 #   python tools/freeze_lock.py /tmp/lock-report.json > requirements.lock
 #
-# 80 packages.
+# 85 packages.
 
 aiohappyeyeballs==2.7.1
 aiohttp==3.14.5
@@ -23,6 +23,7 @@ async-timeout==5.0.1
 attrs==26.1.0
 backports.tarfile==1.2.0
 beautifulsoup4==4.15.0
+brotli==1.2.1
 cachetools==8.0.0
 certifi==2026.10.23
 cffi==2.1.1
@@ -30,6 +31,7 @@ charset-normalizer==3.5.2
 click==8.5.1
 cryptography==50.0.2
 davey==0.1.7
+deno==2.9.8
 discord.py==2.7.1
 frozenlist==1.8.0
 greenlet==3.5.6
@@ -61,6 +63,7 @@ playwright==1.65.2
 propcache==0.5.4
 psutil==7.2.2
 pycparser==3.12
+pycryptodomex==3.24.2
 pydantic==2.14.3
 pydantic_core==2.50.4
 Pygments==2.21.0
@@ -89,6 +92,8 @@ typing-inspection==0.4.5
 typing_extensions==4.16.0
 urllib3==2.8.0
 uvicorn==0.54.0
+websockets==17.4
 yarl==1.25.1
-yt-dlp==2026.10.26
+yt-dlp==2026.12.06
+yt-dlp-ejs==0.9.0
 zipp==4.1.2

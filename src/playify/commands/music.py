@@ -283,7 +283,6 @@ async def play(interaction: discord.Interaction, query: str):
     guild_id = interaction.guild.id
     state = get_guild_state(guild_id)
     is_kawaii = state.locale == Locale.EN_X_KAWAII
-    state = get_guild_state(guild_id)
     music_player = state.music_player
 
     if not interaction.response.is_done():
@@ -299,11 +298,20 @@ async def play(interaction: discord.Interaction, query: str):
         await show_youtube_blocked_message(interaction)
         return
 
-    voice_client = await ensure_voice_connection(interaction)
-    if not voice_client:
+    if await get_request_voice_channel(interaction) is None:
         return
 
+    async def report_no_results():
+        await interaction.followup.send(
+            get_messages("search.no_results", guild_id, query=query),
+            ephemeral=True,
+            silent=SILENT_MESSAGES,
+        )
+
     async def add_and_update_controller(info: dict):
+        if not await ensure_voice_connection(interaction):
+            return
+
         queue_item = {
             "url": info.get("webpage_url", info.get("url", "#")),
             "title": info.get("original_title") or info.get("title", "Unknown Title"),
@@ -326,6 +334,9 @@ async def play(interaction: discord.Interaction, query: str):
             music_player.current_task = asyncio.create_task(play_audio(guild_id))
 
     async def handle_platform_playlist(platform_tracks, platform_name):
+        if not await ensure_voice_connection(interaction):
+            return
+
         total_tracks = len(platform_tracks)
         logger.info(
             f"[{guild_id}] Lazily adding {total_tracks} tracks from {platform_name}."
@@ -419,9 +430,12 @@ async def play(interaction: discord.Interaction, query: str):
                         f"{search_prefix}{sanitize_query(search_term)}",
                         ydl_opts_override={"noplaylist": True},
                     )
-                    if not info or not info.get("entries"):
-                        raise ValueError(f"No audio stream found for '{search_term}'.")
-                    video = info["entries"][0]
+                    entries = (info or {}).get("entries") or []
+                    video = next((entry for entry in entries if entry), None)
+                    if video is None:
+                        await report_no_results()
+                        return
+                    video = video.copy()
                     video["original_platform"] = platform_name
                     video["original_url"] = query
                     video["original_title"] = track_name
@@ -431,7 +445,7 @@ async def play(interaction: discord.Interaction, query: str):
                     # Gestion d'une playlist complète
                     await handle_platform_playlist(platform_tracks, platform_name)
             else:
-                raise ValueError(f"No tracks found for {platform_name} link.")
+                await report_no_results()
             return  # On a fini avec ce cas
 
         # Cas 2: Plateformes directes (SoundCloud, YouTube, Bandcamp, lien .mp3)
@@ -440,13 +454,21 @@ async def play(interaction: discord.Interaction, query: str):
                 query, ydl_opts_override={"extract_flat": True, "noplaylist": False}
             )
 
-            if "entries" in info and len(info["entries"]) > 1:
+            entries = (info or {}).get("entries", [info]) or []
+            entries = [entry for entry in entries if entry]
+            if not entries:
+                await report_no_results()
+                return
+
+            if len(entries) > 1:
+                if not await ensure_voice_connection(interaction):
+                    return
+
                 # C'est une playlist, on ajoute chaque URL dans un dictionnaire simple.
-                tracks_to_add = info["entries"]
                 logger.info(
-                    f"[{guild_id}] Adding {len(tracks_to_add)} raw tracks from a direct playlist."
+                    f"[{guild_id}] Adding {len(entries)} raw tracks from a direct playlist."
                 )
-                for entry in tracks_to_add:
+                for entry in entries:
                     # WE DO NOT CREATE A LAZYSEARCHITEM, just a dictionary with the URL.
                     # Hydration will be done as needed by play_audio and create_controller_embed..
                     await music_player.queue.put(
@@ -464,7 +486,7 @@ async def play(interaction: discord.Interaction, query: str):
                 embed = Embed(
                     title=get_messages("playlist_added", guild_id),
                     description=get_messages(
-                        "playlist_description", guild_id, count=len(tracks_to_add)
+                        "playlist_description", guild_id, count=len(entries)
                     ),
                     color=0xB5EAD7 if is_kawaii else discord.Color.green(),
                 )
@@ -479,8 +501,7 @@ async def play(interaction: discord.Interaction, query: str):
                     )
             else:
                 # C'est une piste unique
-                video_info = info.get("entries", [info])[0]
-                await add_and_update_controller(video_info)
+                await add_and_update_controller(entries[0])
             return  # On a fini
 
         # Cas 3: C'est une recherche par mot-clé
@@ -490,12 +511,27 @@ async def play(interaction: discord.Interaction, query: str):
             search_query, ydl_opts_override={"noplaylist": True}
         )
 
-        if not info.get("entries"):
-            raise Exception("No results found.")
+        entries = (info or {}).get("entries") or []
+        video_info = next((entry for entry in entries if entry), None)
+        if video_info is None:
+            await report_no_results()
+            return
 
-        video_info = info["entries"][0]
         await add_and_update_controller(video_info)
 
+    except yt_dlp.utils.DownloadError as error:
+        logger.warning("[%s] Could not add track via /play: %s", guild_id, error)
+        music_player.last_error = f"{type(error).__name__}: {error}"[:400]
+        emoji, title_key, description_key = parse_yt_dlp_error(str(error))
+        await interaction.followup.send(
+            embed=Embed(
+                title=f"{emoji} {get_messages(title_key, guild_id)}",
+                description=get_messages(description_key, guild_id),
+                color=0xFF9AA2 if is_kawaii else discord.Color.red(),
+            ),
+            ephemeral=True,
+            silent=SILENT_MESSAGES,
+        )
     except Exception as e:
         logger.error(f"Error in /play for '{query}': {e}", exc_info=True)
         await handle_playback_error(guild_id, e, query_url=query)

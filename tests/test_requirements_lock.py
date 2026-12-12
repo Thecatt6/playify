@@ -64,6 +64,12 @@ def test_the_lock_carries_the_davey_guard():
     assert (major, minor) < (0, 2), "davey 0.2 needs discord.py support for DAVE transitions"
 
 
+def test_the_lock_includes_the_youtube_challenge_runtime():
+    lock = LOCK.read_text("utf-8")
+    for package in ("deno", "yt-dlp-ejs"):
+        assert re.search(rf"^{package}==", lock, re.MULTILINE), package
+
+
 def test_the_generator_renders_sorted_pins_with_a_header():
     report = {
         "install": [
