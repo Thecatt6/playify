@@ -57,7 +57,17 @@ jobs:
               if 'android.permission.' + permission not in s:
                   s = s.replace('<application', f'<uses-permission android:name="android.permission.{permission}"/>\n    <application', 1)
           s = s.replace('android:label="playify_deck"', 'android:label="Playify"')
-          s = s.replace('android:name=".MainActivity"', 'android:name="com.ryanheise.audioservice.AudioServiceActivity"')
+          runner = Path("android/app/src/main/kotlin/com/playify/deck/playify_deck/MainActivity.kt")
+          runner.write_text(Path("android_bridge/MainActivity.kt").read_text())
+          share_filter = """
+                  <intent-filter android:label="Add to Playify">
+                      <action android:name="android.intent.action.SEND"/>
+                      <category android:name="android.intent.category.DEFAULT"/>
+                      <data android:mimeType="text/plain"/>
+                  </intent-filter>
+          """
+          assert "</activity>" in s
+          s = s.replace("</activity>", share_filter + "</activity>", 1)
           s = s.replace('</application>', """
               <service android:name="com.ryanheise.audioservice.AudioService"
                   android:foregroundServiceType="mediaPlayback" android:exported="true">
@@ -74,7 +84,7 @@ jobs:
         run: rustup toolchain install stable --profile minimal
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos lib
-      - run: flutter test test/song_lookup_test.dart
+      - run: flutter test test/song_lookup_test.dart test/volume_and_share_test.dart
       - name: Build Linux
         if: matrix.platform == 'linux'
         env:

@@ -2,10 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'system_media.dart';
 import 'song_lookup.dart';
+import 'shared_song.dart';
+import 'volume_control.dart';
 
 final systemMedia = SystemMedia();
 Future<void> main() async {
@@ -42,10 +45,41 @@ class _DeckState extends State<Deck> {
   WebSocket? presence, player;
   Timer? retry;
   int generation = 0, playerGeneration = 0;
-  bool busy = false;
+  bool busy = false, sharedDraft = false;
+  static const shareChannel = MethodChannel('playify/share');
 
   @override
-  void initState() {super.initState(); systemMedia.command = (name, data) async { await sendAction(name, data, quiet: true); }; restore();}
+  void initState() {
+    super.initState();
+    systemMedia.command = (name, data) async { await sendAction(name, data, quiet: true); };
+    if (Platform.isAndroid) {
+      shareChannel.setMethodCallHandler((call) async {
+        if (call.method == 'shareAvailable') await receiveSharedSong();
+      });
+      unawaited(receiveSharedSong());
+    }
+    restore();
+  }
+
+  Future<void> receiveSharedSong() async {
+    try {
+      final text = await shareChannel.invokeMethod<String>('takeSharedText');
+      final value = sharedSongQuery(text);
+      if (!mounted || value == null) return;
+      lookup.clear();
+      setState(() {
+        query.text = value;
+        query.selection = TextSelection.collapsed(offset: value.length);
+        sharedDraft = true;
+      });
+      // Queueing still requires a deliberate tap in Playify. Other apps can
+      // share arbitrary text but cannot control an authenticated bot.
+    } on PlatformException {
+      // The share bridge is optional on builds without native support.
+    } on MissingPluginException {
+      // Not available on desktop or older Android runners.
+    }
+  }
   Future<void> restore() async {
     try {
       final saved = await secure.read(key: 'server');
@@ -186,7 +220,7 @@ class _DeckState extends State<Deck> {
     ++generation; ++playerGeneration; retry?.cancel();
     final a = presence, b = player;
     presence = null; player = null;
-    lookup.clear(forgetCache: true); query.clear();
+    lookup.clear(forgetCache: true); query.clear(); sharedDraft = false;
     token = ''; guild = ''; sessions = []; voiceTargets = []; snapshot = null;
     systemMedia.publish(null);
     await a?.close(); await b?.close(); await secure.delete(key: 'token');
@@ -227,11 +261,13 @@ class _DeckState extends State<Deck> {
       if (mounted && query.text.trim() == text && guild == selected) {
         query.clear();
         lookup.clear();
+        setState(() => sharedDraft = false);
       }
     }
   }
 
   void lookupChanged(String text) {
+    if (sharedDraft) setState(() => sharedDraft = false);
     lookup.update(text, (shared || canJoin) ? guild : '');
   }
 
@@ -241,6 +277,10 @@ class _DeckState extends State<Deck> {
       builder: (context, child) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (sharedDraft) Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(playable ? 'Shared song — tap Add to queue to send it to Discord.' : 'Shared song — join a voice channel to add it.'),
+          ),
           TextField(
             controller: query,
             enabled: playable && !joining,
@@ -250,7 +290,7 @@ class _DeckState extends State<Deck> {
               suffixIcon: query.text.isEmpty ? null : IconButton(
                 tooltip: 'Clear search',
                 icon: const Icon(Icons.close),
-                onPressed: () { query.clear(); lookup.clear(); },
+                onPressed: () { query.clear(); lookup.clear(); setState(() => sharedDraft = false); },
               ),
             ),
             textInputAction: TextInputAction.search,
@@ -370,6 +410,7 @@ class _DeckState extends State<Deck> {
   void dispose() {
     ++generation; ++playerGeneration; retry?.cancel(); presence?.close(); player?.close();
     unawaited(systemMedia.dispose());
+    if (Platform.isAndroid) shareChannel.setMethodCallHandler(null);
     lookup.dispose(); client.close(force: true); host.dispose(); code.dispose(); query.dispose(); super.dispose();
   }
   String timeLabel(num seconds) {
@@ -429,6 +470,7 @@ class _DeckState extends State<Deck> {
           const SizedBox(height: 18),
           if (token.isEmpty) ...[
             const Text('Connect to your Playify server', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+            if (sharedDraft) const Text('A shared song is ready. Link your account to add it.'),
             const SizedBox(height: 16),
             TextField(controller: host, decoration: const InputDecoration(labelText: 'HTTPS server address', hintText: 'https://music.example.com'), keyboardType: TextInputType.url),
             const SizedBox(height: 12),
@@ -470,10 +512,9 @@ class _DeckState extends State<Deck> {
                 const SizedBox(width: 12),
                 IconButton(icon: const Icon(Icons.skip_next), iconSize: 36, onPressed: connected ? () => action('skip') : null, tooltip: 'Next'),
               ]),
-              Row(children: [
-                IconButton(icon: const Icon(Icons.volume_down), onPressed: connected ? () => action('volume', {'volume': (volume-10).clamp(0,200)}) : null),
-                Expanded(child: Text('Volume ${volume.round()}%', textAlign: TextAlign.center)),
-                IconButton(icon: const Icon(Icons.volume_up), onPressed: connected ? () => action('volume', {'volume': (volume+10).clamp(0,200)}) : null),
+              VolumeControl(volume: volume.round(), onChange: connected ?
+                (value) => action('volume', {'volume': value}) : null),
+              Wrap(alignment: WrapAlignment.center, children: [
                 IconButton(icon: const Icon(Icons.shuffle), onPressed: connected ? () => action('shuffle') : null, tooltip: 'Shuffle'),
                 IconButton(icon: const Icon(Icons.repeat), color: settings['loop'] == true ? Colors.deepPurpleAccent : null, onPressed: connected ? () => action('loop') : null, tooltip: 'Repeat'),
                 IconButton(icon: const Icon(Icons.all_inclusive), color: settings['autoplay'] == true ? Colors.deepPurpleAccent : null, onPressed: connected ? () => action('autoplay') : null, tooltip: 'Autoplay'),
