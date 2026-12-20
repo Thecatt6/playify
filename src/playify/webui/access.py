@@ -469,6 +469,7 @@ def voice_targets_public(bot: Any, user_id: int) -> list[dict[str, Any]]:
         "guild_name": str(guild.name),
         "channel_id": str(channel.id),
         "channel_name": str(channel.name),
-        "can_join": occupied.get(str(guild.id), str(channel.id)) == str(channel.id),
+        "can_join": occupied.get(str(guild.id), str(channel.id)) == str(channel.id)
+        and getattr(getattr(channel, "type", None), "name", "") != "stage_voice",
         "shared": occupied.get(str(guild.id)) == str(channel.id),
     } for guild, channel, _ in user_voice_targets(bot, user_id)]

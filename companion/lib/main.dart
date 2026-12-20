@@ -32,6 +32,7 @@ class _DeckState extends State<Deck> {
   List<dynamic>? dragItems;
   String? dragRevision;
   bool moving = false, opening = false, joining = false;
+  double? seekPreview;
   bool get shared => sessions.any((s) => s["guild_id"] == guild);
   bool get canJoin => voiceTargets.any((s) => s["guild_id"] == guild && s["can_join"] == true);
   List<dynamic> get choices => [...sessions, ...voiceTargets.where((t) => !sessions.any((s) => s["guild_id"] == t["guild_id"]))];
@@ -68,7 +69,8 @@ class _DeckState extends State<Deck> {
     req.followRedirects = false;
     if (token.isNotEmpty) req.headers.set('Authorization', 'Bearer $token');
     if (body != null) {req.headers.contentType = ContentType.json; req.write(jsonEncode(body));}
-    final res = await req.close().timeout(const Duration(seconds: 15));
+    final wait = body?['action'] == 'play' || body?['action'] == 'join' ? const Duration(seconds: 60) : const Duration(seconds: 15);
+    final res = await req.close().timeout(wait);
     final content = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 15));
     if (res.statusCode == 401) throw const AuthFailure();
     final result = jsonDecode(content) as Map<String, dynamic>;
@@ -147,7 +149,7 @@ class _DeckState extends State<Deck> {
   }
   Future<void> selectGuild(String selected) async {
     final id = ++playerGeneration, connection = generation;
-    guild = selected; opening = true; dragItems = null; dragRevision = null;
+    guild = selected; opening = true; dragItems = null; dragRevision = null; seekPreview = null;
     final old = player; player = null; await old?.close();
     if (!mounted || id != playerGeneration) return;
     systemMedia.publish(null);
@@ -290,7 +292,7 @@ class _DeckState extends State<Deck> {
     final volume = (settings['volume'] ?? 0) as num;
     final current = p['current'] as Map?;
     final length = (current?['duration'] as num? ?? 0).toDouble();
-    final position = (p['position'] as num? ?? 0).toDouble().clamp(0.0, length > 0 ? length : 1.0);
+    final position = (seekPreview ?? (p['position'] as num? ?? 0).toDouble()).clamp(0.0, length > 0 ? length : 1.0);
     final connected = snapshot != null;
     final playable = connected || canJoin;
     return Scaffold(
@@ -325,7 +327,7 @@ class _DeckState extends State<Deck> {
                   clipBehavior: Clip.antiAlias, child: current?['thumbnail'] != null ? Image.network(
                     '$base/thumb?u=${Uri.encodeQueryComponent(current!['thumbnail'].toString())}',
                     headers: {'Authorization': 'Bearer $token'}, fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => const Icon(Icons.music_note, size: 32)) : const Icon(Icons.music_note, size: 32)),
+                    errorBuilder: (context, error, stackTrace) => const Icon(Icons.music_note, size: 32)) : const Icon(Icons.music_note, size: 32)),
                 const SizedBox(width: 16),
                 Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(current?['title'] ?? 'Nothing playing', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold), maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -336,7 +338,7 @@ class _DeckState extends State<Deck> {
               const SizedBox(height: 12),
               Slider(value: position.toDouble(), max: length > 0 ? length : 1.0,
                 onChanged: snapshot?['capabilities']?['can_seek'] == true ? (value) => previewSeek(value) : null,
-                onChangeEnd: (value) => action('seek', {'position': value})),
+                onChangeEnd: (value) {setState(() => seekPreview = null); action('seek', {'position': value});}),
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(timeLabel(position)), Text(timeLabel(length))]),
               Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                 IconButton(icon: const Icon(Icons.skip_previous), iconSize: 36, onPressed: connected ? () => action('previous') : null, tooltip: 'Previous'),
@@ -366,7 +368,7 @@ class _DeckState extends State<Deck> {
   }
   void previewSeek(double value) {
     if (snapshot == null) return;
-    setState(() => snapshot = {...snapshot!, 'playback': {...snapshot!['playback'] as Map, 'position': value}});
+    setState(() => seekPreview = value);
   }
 }
 class AuthFailure implements Exception { const AuthFailure(); }

@@ -31,7 +31,7 @@ class RemoteAudioHandler extends BaseAudioHandler {
   Future<void> androidAdjustRemoteVolume(AndroidVolumeDirection direction) async {
     final current = androidPlaybackInfo.valueOrNull;
     if (current is RemoteAndroidPlaybackInfo) {
-      final delta = direction.name == 'up' ? 5 : direction.name == 'down' ? -5 : 0;
+      final delta = direction == AndroidVolumeDirection.raise ? 5 : direction == AndroidVolumeDirection.lower ? -5 : 0;
       if (delta != 0) await androidSetRemoteVolume((current.volume + delta).clamp(0, 200).toInt());
     }
   }
@@ -89,8 +89,7 @@ class SystemMedia {
     final volume = (active?['settings']?['volume'] as num? ?? 100).round();
     final title = track?['title']?.toString() ?? '';
     final artist = track?['artist']?.toString() ?? '';
-    final thumb = Uri.tryParse(track?['thumbnail']?.toString() ?? '');
-    final art = thumb?.scheme == 'https' ? thumb : null;
+    const Uri? art = null;
     final key = track == null ? '' : '$title|$artist|$art|$duration|$playing|${position ~/ 1000}|$volume|$canSeek';
     if (key == _key) return;
     _key = key;
@@ -124,7 +123,7 @@ class SystemMedia {
         return;
       }
       await smtc.enableSmtc();
-      await smtc.updateMetadata(win.MusicMetadata(title: title, artist: artist, thumbnail: art?.toString() ?? ''));
+      await smtc.updateMetadata(win.MusicMetadata(title: title, artist: artist, thumbnail: art?.toString()));
       await smtc.updateTimeline(win.PlaybackTimeline(startTimeMs: 0, endTimeMs: duration,
         positionMs: position, minSeekTimeMs: 0, maxSeekTimeMs: duration));
       await smtc.setIsPlayEnabled(true);
