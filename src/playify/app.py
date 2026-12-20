@@ -1,5 +1,6 @@
 """Application assembly and runtime entrypoint for Playify."""
 
+from src.discord_login import TOKEN_ERROR, TOKEN_HELP, looks_like_bot_token
 from .core import *
 from .models.lazy_search import *
 from .helpers.common import *
@@ -20,10 +21,20 @@ if bot.tree.get_command("setup") is None:
 
 from .events import *
 
+
 def run():
     from .services.deps_guard import log_pin_problems
 
     log_pin_problems()
+    token = os.getenv("DISCORD_TOKEN", "").strip()
+    if not looks_like_bot_token(token):
+        print("DISCORD_TOKEN is missing or malformed.", TOKEN_HELP, sep="\n", file=sys.stderr)
+        raise SystemExit(TOKEN_ERROR)
+
     init_db()
     bot.start_time = time.time()
-    bot.run(os.getenv("DISCORD_TOKEN"))
+    try:
+        bot.run(token)
+    except discord.LoginFailure:
+        print("Discord rejected DISCORD_TOKEN.", TOKEN_HELP, sep="\n", file=sys.stderr)
+        raise SystemExit(TOKEN_ERROR) from None
