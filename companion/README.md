@@ -21,3 +21,7 @@ These integrations require device-level testing in addition to the automated pac
 ## Live song search
 
 Type at least two characters to get autocomplete and song results from the same API as the Web UI. Choose a suggestion to refine the search, tap a track to add it, or use its menu to play it next. Search is available from eligible voice channels before the bot joins. Paste direct URLs to queue them without searching.
+
+## Share a song from Android
+
+Use the song's Share action in Mochy Music or another music app and select Add to Playify / Playify in Android's sharing sheet. Playify pre-fills the shared link or title; tap Add to queue to confirm after selecting your voice channel. This does not need a modified Mochy build, root, or access to the other app's credentials. Only text/plain shares are supported, not audio files. The app deliberately does not queue untrusted intent data automatically.
