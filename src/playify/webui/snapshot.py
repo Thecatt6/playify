@@ -7,6 +7,7 @@ on every WebSocket tick without touching Discord.
 from __future__ import annotations
 
 import time
+import hashlib
 from typing import Any
 
 from ..services import error_feed
@@ -154,9 +155,14 @@ def _playback_state(player: Any, vc: Any) -> str:
     return "idle"
 
 
+def queue_revision(items: list[Any]) -> str:
+    """Opaque revision for a particular queue order, valid within this process."""
+    return hashlib.sha256(",".join(str(id(item)) for item in items).encode()).hexdigest()
+
+
 def queue_payload(player: Any, limit: int = 500) -> dict[str, Any]:
     if player is None:
-        return {"items": [], "count": 0, "total_duration": 0.0}
+        return {"items": [], "count": 0, "total_duration": 0.0, "revision": queue_revision([])}
     queue = getattr(player, "queue", None)
     items = list(getattr(queue, "_queue", []) or [])
     total_duration = 0.0
@@ -170,6 +176,7 @@ def queue_payload(player: Any, limit: int = 500) -> dict[str, Any]:
             payload_items.append({"index": index, **track})
     return {
         "items": payload_items,
+        "revision": queue_revision(items),
         "count": len(items),
         "total_duration": total_duration,
     }

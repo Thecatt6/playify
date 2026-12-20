@@ -4,13 +4,19 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'system_media.dart';
 
-void main() => runApp(MaterialApp(
-  title: 'Playify Deck', debugShowCheckedModeBanner: false,
+final systemMedia = SystemMedia();
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await systemMedia.init();
+  runApp(MaterialApp(
+  title: 'Playify', debugShowCheckedModeBanner: false,
   theme: ThemeData(useMaterial3: true, brightness: Brightness.dark,
     colorSchemeSeed: const Color(0xffa49aff), scaffoldBackgroundColor: const Color(0xff10121b)),
   home: const Deck(),
-));
+  ));
+}
 
 class Deck extends StatefulWidget {
   const Deck({super.key});
@@ -22,7 +28,14 @@ class _DeckState extends State<Deck> {
   final host = TextEditingController(), code = TextEditingController(), query = TextEditingController();
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
   String base = '', token = '', guild = '', status = 'Connecting…';
-  List<dynamic> sessions = [];
+  List<dynamic> sessions = [], voiceTargets = [];
+  List<dynamic>? dragItems;
+  String? dragRevision;
+  bool moving = false, opening = false, joining = false;
+  double? seekPreview;
+  bool get shared => sessions.any((s) => s["guild_id"] == guild);
+  bool get canJoin => voiceTargets.any((s) => s["guild_id"] == guild && s["can_join"] == true);
+  List<dynamic> get choices => [...sessions, ...voiceTargets.where((t) => !sessions.any((s) => s["guild_id"] == t["guild_id"]))];
   Map<String, dynamic>? snapshot;
   WebSocket? presence, player;
   Timer? retry;
@@ -30,7 +43,7 @@ class _DeckState extends State<Deck> {
   bool busy = false;
 
   @override
-  void initState() {super.initState(); restore();}
+  void initState() {super.initState(); systemMedia.command = (name, data) async { await sendAction(name, data, quiet: true); }; restore();}
   Future<void> restore() async {
     try {
       final saved = await secure.read(key: 'server');
@@ -56,7 +69,8 @@ class _DeckState extends State<Deck> {
     req.followRedirects = false;
     if (token.isNotEmpty) req.headers.set('Authorization', 'Bearer $token');
     if (body != null) {req.headers.contentType = ContentType.json; req.write(jsonEncode(body));}
-    final res = await req.close().timeout(const Duration(seconds: 15));
+    final wait = body?['action'] == 'play' || body?['action'] == 'join' ? const Duration(seconds: 60) : const Duration(seconds: 15);
+    final res = await req.close().timeout(wait);
     final content = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 15));
     if (res.statusCode == 401) throw const AuthFailure();
     final result = jsonDecode(content) as Map<String, dynamic>;
@@ -94,18 +108,19 @@ class _DeckState extends State<Deck> {
     ++playerGeneration; retry?.cancel();
     await presence?.close(); presence = null;
     await player?.close(); player = null;
-    if (mounted) setState(() {snapshot = null; status = 'Connecting…';});
+    if (mounted) setState(() {snapshot = null; opening = false; status = 'Connecting…';});
+    systemMedia.publish(null);
     try {
       final me = await api('/api/me');
       if (!mounted || id != generation) return;
-      updateSessions(me['sessions'] as List);
+      updateSessions(me['sessions'] as List, (me['voice_targets'] as List?) ?? []);
       final ws = await socket('/ws/presence');
       if (!mounted || id != generation) {await ws.close(); return;}
       presence = ws;
       ws.listen((event) {
         if (id != generation || !mounted) return;
         final msg = jsonDecode(event as String);
-        if (msg['type'] == 'presence') updateSessions(msg['sessions'] as List);
+        if (msg['type'] == 'presence') updateSessions(msg['sessions'] as List, (msg['voice_targets'] as List?) ?? []);
       }, onError: (_) => reconnect(id), onDone: () {
         if (id != generation) return;
         if (ws.closeCode == 4001) clearLocal(); else reconnect(id);
@@ -115,38 +130,48 @@ class _DeckState extends State<Deck> {
   }
   void reconnect(int id) {
     if (!mounted || id != generation || token.isEmpty) return;
-    setState(() {snapshot = null; status = 'Reconnecting…';});
+    setState(() {snapshot = null; opening = false; status = 'Reconnecting…';});
+    systemMedia.publish(null);
     retry?.cancel(); retry = Timer(const Duration(seconds: 2), connect);
   }
-  void updateSessions(List<dynamic> next) {
+  void updateSessions(List<dynamic> next, List<dynamic> targets) {
     if (!mounted) return;
-    final selected = next.any((s) => s['guild_id'] == guild)
-        ? guild : (next.isEmpty ? '' : next.first['guild_id'] as String);
-    setState(() {sessions = next;});
-    if (selected != guild || player == null) selectGuild(selected);
+    final wasShared = shared;
+    setState(() {sessions = next; voiceTargets = targets;});
+    final available = choices;
+    final selected = available.any((s) => s['guild_id'] == guild)
+        ? guild : (available.isEmpty ? '' : available.first['guild_id'] as String);
+    if (selected != guild || wasShared != shared || (shared && player == null && !opening)) {
+      selectGuild(selected);
+    } else if (!shared && selected.isEmpty) {
+      setState(() => status = 'Join a Discord voice channel');
+    }
   }
   Future<void> selectGuild(String selected) async {
     final id = ++playerGeneration, connection = generation;
-    guild = selected;
+    guild = selected; opening = true; dragItems = null; dragRevision = null; seekPreview = null;
     final old = player; player = null; await old?.close();
     if (!mounted || id != playerGeneration) return;
-    setState(() {snapshot = null; status = guild.isEmpty ? 'Join Playify’s voice channel' : 'Connecting to voice…';});
-    if (guild.isEmpty) return;
+    systemMedia.publish(null);
+    setState(() {snapshot = null; status = guild.isEmpty ? 'Join a Discord voice channel' : shared ? 'Connecting to voice…' : canJoin ? 'Ready to join your channel' : 'Playify is in another channel';});
+    if (guild.isEmpty || !shared) { opening = false; return; }
     try {
       final ws = await socket('/ws?guild_id=' + Uri.encodeQueryComponent(guild));
       if (!mounted || id != playerGeneration || generation != connection) {await ws.close(); return;}
-      player = ws;
+      player = ws; opening = false;
       ws.listen((event) {
         if (!mounted || id != playerGeneration || generation != connection) return;
         final msg = jsonDecode(event as String);
         if (msg['type'] == 'state') {
           setState(() {snapshot = Map<String, dynamic>.from(msg['data']); status = 'Live · ' + (snapshot!['session']['channel_name'] as String);});
+          systemMedia.publish(snapshot);
         } else if (msg['type'] == 'revoked') {
-          setState(() {snapshot = null; status = 'Join Playify’s voice channel';});
+          setState(() {snapshot = null; status = 'Join a Discord voice channel';});
+          systemMedia.publish(null);
         }
       }, onError: (_) {if(id == playerGeneration) reconnect(connection);}, onDone: () {
         if (id != playerGeneration || generation != connection) return;
-        player = null;
+        player = null; opening = false;
         if (ws.closeCode == 4001) clearLocal(); else reconnect(connection);
       });
     } catch (_) {if(id == playerGeneration) reconnect(connection);}
@@ -155,7 +180,8 @@ class _DeckState extends State<Deck> {
     ++generation; ++playerGeneration; retry?.cancel();
     final a = presence, b = player;
     presence = null; player = null;
-    token = ''; guild = ''; sessions = []; snapshot = null;
+    token = ''; guild = ''; sessions = []; voiceTargets = []; snapshot = null;
+    systemMedia.publish(null);
     await a?.close(); await b?.close(); await secure.delete(key: 'token');
     if (mounted) setState(() => status = 'Link your Discord account');
   }
@@ -167,11 +193,48 @@ class _DeckState extends State<Deck> {
   void show(String text) {
     if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
-  Future<void> action(String name, [Map<String, dynamic> data = const {}]) async {
-    if (snapshot == null || guild.isEmpty) return;
-    try {final result = await api('/api/action', {'guild_id': guild, 'action': name, 'data': data});
-      if (result['message'] != null) show(result['message'].toString());
+  Future<bool> action(String name, [Map<String, dynamic> data = const {}]) => sendAction(name, data);
+  Future<bool> sendAction(String name, Map<String, dynamic> data, {bool quiet = false}) async {
+    if (guild.isEmpty || (snapshot == null && !((name == 'join' || name == 'play') && canJoin))) return false;
+    final selected = guild;
+    if ((name == 'join' || name == 'play') && joining) return false;
+    if (name == 'join' || name == 'play') setState(() => joining = true);
+    try {
+      final result = await api('/api/action', {'guild_id': selected, 'action': name, 'data': data});
+      if (!quiet && result['message'] != null) show(result['message'].toString());
+      if (mounted && guild == selected && (name == 'join' || name == 'play')) {
+        final me = await api('/api/me');
+        if (mounted && guild == selected) updateSessions(me['sessions'] as List, (me['voice_targets'] as List?) ?? []);
+      }
+      return true;
     } on AuthFailure {await clearLocal();} catch (e) {show(e.toString());}
+    finally {if (mounted && (name == 'join' || name == 'play')) setState(() => joining = false);}
+    return false;
+  }
+  Future<void> addSong() async {
+    if (query.text.trim().isEmpty) return;
+    if (await action('play', {'query': query.text.trim()})) query.clear();
+  }
+  Future<void> reorder(int oldIndex, int newIndex) async {
+    final items = List<dynamic>.from(dragItems ?? (snapshot?['queue']?['items'] as List? ?? []));
+    final revision = dragRevision ?? snapshot?['queue']?['revision'] as String?;
+    if (newIndex > oldIndex) newIndex--;
+    if (oldIndex == newIndex || oldIndex < 0 || newIndex < 0 || newIndex >= items.length || revision == null) {
+      setState(() {dragItems = null; dragRevision = null;}); return;
+    }
+    final source = items[oldIndex]['index'];
+    final target = items[newIndex]['index'];
+    final moved = items.removeAt(oldIndex); items.insert(newIndex, moved);
+    setState(() {moving = true; dragItems = items;});
+    final selected = guild;
+    await action('move', {'from': source, 'to': target, 'revision': revision});
+    try {
+      final latest = await api('/api/state?guild_id=' + Uri.encodeQueryComponent(selected));
+      if (mounted && guild == selected && latest['state'] != null) {
+        setState(() => snapshot = Map<String, dynamic>.from(latest['state']));
+      }
+    } catch (_) {}
+    if (mounted) setState(() {moving = false; dragItems = null; dragRevision = null;});
   }
   Future<void> stop() async {
     final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
@@ -183,26 +246,61 @@ class _DeckState extends State<Deck> {
   @override
   void dispose() {
     ++generation; ++playerGeneration; retry?.cancel(); presence?.close(); player?.close();
+    unawaited(systemMedia.dispose());
     client.close(force: true); host.dispose(); code.dispose(); query.dispose(); super.dispose();
   }
-  Widget key(IconData icon, String label, VoidCallback run, {bool active = false}) {
-    return FilledButton.tonal(
-      style: FilledButton.styleFrom(backgroundColor: active ? const Color(0xff524482) : const Color(0xff25293a),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)), padding: const EdgeInsets.all(8)),
-      onPressed: snapshot == null ? null : run,
-      child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-        Icon(icon, size: 30), const SizedBox(height: 8), Text(label, textAlign: TextAlign.center, maxLines: 2),
-      ]));
+  String timeLabel(num seconds) {
+    final value = seconds.round().clamp(0, 999999);
+    return '${value ~/ 60}:${(value % 60).toString().padLeft(2, '0')}';
+  }
+  Widget queuePanel() {
+    final items = dragItems ?? (snapshot?['queue']?['items'] as List? ?? []);
+    final revision = dragRevision ?? snapshot?['queue']?['revision'];
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [const Expanded(child: Text('Up next', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold))),
+        Text('${snapshot?['queue']?['count'] ?? 0} songs')]),
+      const SizedBox(height: 8),
+      if (items.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 20), child: Text('The queue is empty. Add a song above.')),
+      ReorderableListView.builder(
+        shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), buildDefaultDragHandles: false,
+        itemCount: items.length,
+        onReorderStart: (_) {setState(() {dragItems = List<dynamic>.from(items); dragRevision = revision as String?;});},
+        onReorderEnd: (_) {Future.delayed(const Duration(milliseconds: 600), () {if (mounted && !moving) setState(() {dragItems = null; dragRevision = null;});});},
+        onReorder: reorder,
+        itemBuilder: (context, index) {
+          final track = items[index];
+          return Card(
+            key: ValueKey('$revision:${track['index']}'),
+            child: ListTile(
+              leading: Text('${index + 1}', style: const TextStyle(fontSize: 14)),
+              title: Text(track['title']?.toString() ?? 'Unknown track', maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: Text('${track['artist'] ?? ''} · ${timeLabel(track['duration'] as num? ?? 0)}', maxLines: 1, overflow: TextOverflow.ellipsis),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                PopupMenuButton<String>(enabled: !moving, onSelected: (choice) => action(choice, {'index': track['index'], 'revision': revision}),
+                  itemBuilder: (_) => const [PopupMenuItem(value: 'jump', child: Text('Play now')), PopupMenuItem(value: 'remove', child: Text('Remove'))]),
+                if (!moving) ReorderableDragStartListener(index: index, child: const Padding(padding: EdgeInsets.all(10), child: Icon(Icons.drag_handle))),
+              ]),
+            ),
+          );
+        },
+      ),
+    ]);
   }
   @override
   Widget build(BuildContext context) {
-    final playback = snapshot?['playback'] ?? {}, settings = snapshot?['settings'] ?? {};
+    final p = snapshot?['playback'] ?? {}, settings = snapshot?['settings'] ?? {};
     final volume = (settings['volume'] ?? 0) as num;
+    final current = p['current'] as Map?;
+    final length = (current?['duration'] as num? ?? 0).toDouble();
+    final position = (seekPreview ?? (p['position'] as num? ?? 0).toDouble()).clamp(0.0, length > 0 ? length : 1.0);
+    final connected = snapshot != null;
+    final playable = connected || canJoin;
     return Scaffold(
-      appBar: AppBar(title: const Text('Playify Deck'), actions: [
+      appBar: AppBar(title: const Text('Playify'), actions: [
+        if (token.isNotEmpty) IconButton(onPressed: () {setState(() => systemMedia.enabled = !systemMedia.enabled); systemMedia.publish(snapshot);}, icon: Icon(systemMedia.enabled ? Icons.speaker_group : Icons.speaker_notes_off), tooltip: 'Toggle system media controls'),
         if (token.isNotEmpty) IconButton(onPressed: logout, icon: const Icon(Icons.logout), tooltip: 'Unlink this app')]),
       body: SafeArea(child: Center(child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 840),
+        constraints: const BoxConstraints(maxWidth: 850),
         child: ListView(padding: const EdgeInsets.all(20), children: [
           Text(status, style: TextStyle(color: Theme.of(context).colorScheme.primary)),
           const SizedBox(height: 18),
@@ -216,36 +314,61 @@ class _DeckState extends State<Deck> {
             const SizedBox(height: 16),
             FilledButton(onPressed: busy ? null : pair, child: Text(busy ? 'Linking…' : 'Link device')),
           ] else ...[
-            if (sessions.isNotEmpty) DropdownButton<String>(isExpanded: true,
-              value: sessions.any((s) => s['guild_id'] == guild) ? guild : null,
-              items: sessions.map((s) => DropdownMenuItem<String>(value: s['guild_id'], child: Text(s['guild_name'] + ' · ' + s['channel_name'], overflow: TextOverflow.ellipsis))).toList(),
+            if (choices.isNotEmpty) DropdownButton<String>(isExpanded: true,
+              value: choices.any((s) => s['guild_id'] == guild) ? guild : null,
+              items: choices.map((s) => DropdownMenuItem<String>(value: s['guild_id'], child: Text(s['guild_name'] + ' · ' + s['channel_name'], overflow: TextOverflow.ellipsis))).toList(),
               onChanged: (id) {if (id != null) selectGuild(id);}),
+            if (!shared && canJoin) FilledButton.icon(onPressed: joining ? null : () => action('join'), icon: const Icon(Icons.call), label: Text(joining ? 'Connecting…' : 'Join my voice channel')),
+            if (shared && snapshot?['session']?['connected'] == false)
+              OutlinedButton(onPressed: () => action('reconnect'), child: const Text('Reconnect')),
             Card(child: Padding(padding: const EdgeInsets.all(20), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('NOW PLAYING', style: TextStyle(fontSize: 12, letterSpacing: 1.1)),
-              const SizedBox(height: 8),
-              Text(playback['current']?['title'] ?? 'Nothing playing', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-              Text(playback['current']?['artist'] ?? ''),
-              const SizedBox(height: 10), Text(snapshot == null ? '—' : 'Volume ' + volume.round().toString() + '%'),
-            ]))),
-            const SizedBox(height: 14),
-            GridView.count(crossAxisCount: MediaQuery.sizeOf(context).width >= 650 ? 5 : 3, childAspectRatio: 1.15,
-              crossAxisSpacing: 10, mainAxisSpacing: 10, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), children: [
-                key(Icons.skip_previous, 'Previous', () => action('previous')),
-                key(playback['state'] == 'playing' ? Icons.pause : Icons.play_arrow, 'Play / pause', () => action('toggle'), active: playback['state'] == 'playing'),
-                key(Icons.skip_next, 'Skip', () => action('skip')),
-                key(Icons.volume_down, 'Volume down', () => action('volume', {'volume': (volume - 10).clamp(0, 200)})),
-                key(Icons.volume_up, 'Volume up', () => action('volume', {'volume': (volume + 10).clamp(0, 200)})),
-                key(Icons.shuffle, 'Shuffle', () => action('shuffle')),
-                key(Icons.repeat, 'Loop', () => action('loop'), active: settings['loop'] == true),
-                key(Icons.all_inclusive, 'Autoplay', () => action('autoplay'), active: settings['autoplay'] == true),
-                key(Icons.stop, 'Stop', stop),
+              Row(children: [
+                Container(width: 74, height: 74, decoration: BoxDecoration(color: const Color(0xff35334b), borderRadius: BorderRadius.circular(14)),
+                  clipBehavior: Clip.antiAlias, child: current?['thumbnail'] != null ? Image.network(
+                    '$base/thumb?u=${Uri.encodeQueryComponent(current!['thumbnail'].toString())}',
+                    headers: {'Authorization': 'Bearer $token'}, fit: BoxFit.cover,
+                    errorBuilder: (context, error, stackTrace) => const Icon(Icons.music_note, size: 32)) : const Icon(Icons.music_note, size: 32)),
+                const SizedBox(width: 16),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(current?['title'] ?? 'Nothing playing', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold), maxLines: 2, overflow: TextOverflow.ellipsis),
+                  Text(current?['artist'] ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
+                  const Text('Discord voice output', style: TextStyle(fontSize: 12, color: Colors.white60)),
+                ])),
               ]),
-            const SizedBox(height: 20),
-            TextField(controller: query, decoration: const InputDecoration(labelText: 'Song title or link'), onSubmitted: (value) => action('play', {'query': value})),
+              const SizedBox(height: 12),
+              Slider(value: position.toDouble(), max: length > 0 ? length : 1.0,
+                onChanged: snapshot?['capabilities']?['can_seek'] == true ? (value) => previewSeek(value) : null,
+                onChangeEnd: (value) {setState(() => seekPreview = null); action('seek', {'position': value});}),
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(timeLabel(position)), Text(timeLabel(length))]),
+              Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                IconButton(icon: const Icon(Icons.skip_previous), iconSize: 36, onPressed: connected ? () => action('previous') : null, tooltip: 'Previous'),
+                const SizedBox(width: 12),
+                FilledButton(onPressed: connected ? () => action('toggle') : null, child: Padding(padding: const EdgeInsets.all(8), child: Icon(p['state'] == 'playing' ? Icons.pause : Icons.play_arrow, size: 36))),
+                const SizedBox(width: 12),
+                IconButton(icon: const Icon(Icons.skip_next), iconSize: 36, onPressed: connected ? () => action('skip') : null, tooltip: 'Next'),
+              ]),
+              Row(children: [
+                IconButton(icon: const Icon(Icons.volume_down), onPressed: connected ? () => action('volume', {'volume': (volume-10).clamp(0,200)}) : null),
+                Expanded(child: Text('Volume ${volume.round()}%', textAlign: TextAlign.center)),
+                IconButton(icon: const Icon(Icons.volume_up), onPressed: connected ? () => action('volume', {'volume': (volume+10).clamp(0,200)}) : null),
+                IconButton(icon: const Icon(Icons.shuffle), onPressed: connected ? () => action('shuffle') : null, tooltip: 'Shuffle'),
+                IconButton(icon: const Icon(Icons.repeat), color: settings['loop'] == true ? Colors.deepPurpleAccent : null, onPressed: connected ? () => action('loop') : null, tooltip: 'Repeat'),
+                IconButton(icon: const Icon(Icons.all_inclusive), color: settings['autoplay'] == true ? Colors.deepPurpleAccent : null, onPressed: connected ? () => action('autoplay') : null, tooltip: 'Autoplay'),
+                IconButton(icon: const Icon(Icons.stop), onPressed: connected ? stop : null, tooltip: 'Stop'),
+              ]),
+            ]))),
+            const SizedBox(height: 12),
+            TextField(controller: query, decoration: const InputDecoration(labelText: 'Song title or link', prefixIcon: Icon(Icons.search)), onSubmitted: (_) => playable ? addSong() : null),
             const SizedBox(height: 8),
-            FilledButton(onPressed: snapshot == null ? null : () => action('play', {'query': query.text}), child: const Text('Add to queue')),
+            FilledButton.icon(onPressed: playable && !joining ? addSong : null, icon: const Icon(Icons.playlist_add), label: Text(joining ? 'Loading…' : 'Add to queue')),
+            const SizedBox(height: 24),
+            if (connected) queuePanel(),
           ],
         ])))));
+  }
+  void previewSeek(double value) {
+    if (snapshot == null) return;
+    setState(() => seekPreview = value);
   }
 }
 class AuthFailure implements Exception { const AuthFailure(); }

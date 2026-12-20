@@ -1085,3 +1085,84 @@ async def test_device_credentials_persist_and_revoke(tmp_path):
     third = Devices(path)
     await third.load()
     assert third.authenticate(token) is None
+
+
+async def test_remote_join_uses_authenticated_voice_channel(app_bundle):
+    world = app_bundle.world
+    world.bot.voice_clients = []
+    world.player.voice_client = None
+    joined = []
+
+    async def connect(**kwargs):
+        joined.append(world.channel.id)
+        world.bot.voice_clients = [world.vc]
+        return world.vc
+
+    world.channel.connect = connect
+    headers = auth_headers(app_bundle.ctx)
+    me = await app_bundle.client.get('/api/me', headers=headers)
+    assert (await me.json())['voice_targets'][0]['channel_id'] == str(world.channel.id)
+    result = await app_bundle.client.post('/api/action', headers=headers, json={
+        'guild_id': GUILD_ID, 'action': 'join', 'data': {'channel_id': 12345},
+    })
+    assert result.status == 200
+    assert joined == [world.channel.id]
+
+
+async def test_remote_join_requires_voice(app_bundle):
+    response = await app_bundle.client.post('/api/action',
+        headers=auth_headers(app_bundle.ctx, {'id': '99', 'username': 'stranger'}),
+        json={'guild_id': GUILD_ID, 'action': 'join'})
+    assert response.status == 403
+
+
+async def test_queue_revision_rejects_stale_reorder(app_bundle):
+    world = app_bundle.world
+    for title in ('A', 'B'):
+        world.player.queue.put_nowait({'title': title, 'url': title})
+    headers = auth_headers(app_bundle.ctx)
+    response = await app_bundle.client.get(f'/api/state?guild_id={GUILD_ID}', headers=headers)
+    revision = (await response.json())['state']['queue']['revision']
+    world.player.queue.put_nowait({'title': 'C', 'url': 'C'})
+    response = await app_bundle.client.post('/api/action', headers=headers, json={
+        'guild_id': GUILD_ID, 'action': 'move', 'data': {'from': 0, 'to': 1, 'revision': revision},
+    })
+    assert response.status == 409
+    assert [item['title'] for item in world.player.queue._queue] == ['A', 'B', 'C']
+
+
+async def test_play_auto_joins_before_queueing(app_bundle, monkeypatch):
+    world = app_bundle.world
+    world.bot.voice_clients = []
+    world.player.voice_client = None
+
+    async def connect(**kwargs):
+        world.bot.voice_clients = [world.vc]
+        return world.vc
+
+    async def resolve(*args):
+        return [{'title': 'Remote song', 'url': 'https://example.com/song'}], []
+
+    async def start(*args):
+        assert world.player.voice_client is world.vc
+
+    world.channel.connect = connect
+    monkeypatch.setattr(actions, '_resolve_query', resolve)
+    monkeypatch.setattr(actions, '_start_playback_if_idle', start)
+    response = await app_bundle.client.post('/api/action', headers=auth_headers(app_bundle.ctx), json={
+        'guild_id': GUILD_ID, 'action': 'play', 'data': {'query': 'Remote song'},
+    })
+    assert response.status == 200
+    assert world.player.queue.get_nowait()['title'] == 'Remote song'
+
+
+async def test_remote_join_does_not_move_bot_from_other_channel(app_bundle):
+    world = app_bundle.world
+    other = Channel(6, 'Other', world.guild, [world.listener])
+    world.channel.members.remove(world.listener)
+    world.listener.voice.channel = other
+    response = await app_bundle.client.post('/api/action', headers=auth_headers(app_bundle.ctx), json={
+        'guild_id': GUILD_ID, 'action': 'join',
+    })
+    assert response.status == 409
+    assert world.vc.channel is world.channel

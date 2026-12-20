@@ -15,7 +15,7 @@ import logging
 import time
 from typing import Any, Callable
 
-from .snapshot import playback_position, track_payload
+from .snapshot import playback_position, track_payload, queue_revision
 
 logger = logging.getLogger("playify.webui")
 
@@ -641,6 +641,10 @@ async def action_play(ctx: Any, session: Any, data: dict[str, Any]) -> dict[str,
     if not items:
         raise ActionError("No track could be found for that request.")
 
+    if data.get("voice_user_id") is not None:
+        from .access import resolve_session
+        if resolve_session(ctx.bot, data["voice_user_id"], session.guild_id) is None:
+            raise ActionError("You left the voice channel while the song was loading.", status=403)
     await _insert_items(player, items, front=front)
     await _start_playback_if_idle(ctx, session, player, vc)
     _refresh_controller(ctx, session.guild_id)
@@ -1078,6 +1082,8 @@ async def action_remove(ctx: Any, session: Any, data: dict[str, Any]) -> dict[st
         raise ActionError("Invalid queue index.") from None
 
     items = list(player.queue._queue)
+    if data.get("revision") is not None and data["revision"] != queue_revision(items):
+        raise ActionError("The queue changed. Try again with the updated order.", status=409)
     if not 0 <= index < len(items):
         raise ActionError("That track is no longer in the queue.", status=404)
 
@@ -1102,6 +1108,8 @@ async def action_move(ctx: Any, session: Any, data: dict[str, Any]) -> dict[str,
         raise ActionError("Invalid queue positions.") from None
 
     items = list(player.queue._queue)
+    if data.get("revision") is not None and data["revision"] != queue_revision(items):
+        raise ActionError("The queue changed. Try again with the updated order.", status=409)
     if not 0 <= source < len(items) or not 0 <= target < len(items):
         raise ActionError("The queue changed in the meantime, try again.", status=409)
     if source == target:
@@ -1141,6 +1149,8 @@ async def action_jump(ctx: Any, session: Any, data: dict[str, Any]) -> dict[str,
         raise ActionError("Invalid queue index.") from None
 
     items = list(player.queue._queue)
+    if data.get("revision") is not None and data["revision"] != queue_revision(items):
+        raise ActionError("The queue changed. Try again with the updated order.", status=409)
     if not 0 <= index < len(items):
         raise ActionError("That track is no longer in the queue.", status=404)
 

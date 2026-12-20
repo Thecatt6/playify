@@ -1,7 +1,7 @@
 name: playify_deck
 description: Native remote control for self-hosted Playify.
 publish_to: none
-version: 0.1.0+1
+version: 0.2.0+2
 environment:
   sdk: '>=3.4.0 <4.0.0'
 dependencies:
@@ -9,5 +9,8 @@ dependencies:
     sdk: flutter
   flutter_secure_storage: ^9.2.4
   url_launcher: ^6.3.1
+  audio_service: ^0.18.19
+  audio_service_mpris: ^0.2.1
+  smtc_windows: ^1.1.0
 flutter:
   uses-material-design: true

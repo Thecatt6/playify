@@ -438,3 +438,38 @@ def connected_channels(bot: Any) -> list[dict[str, Any]]:
             }
         )
     return channels
+
+
+def user_voice_targets(bot: Any, user_id: int) -> list[tuple[Any, Any, Any]]:
+    """Find only the requesting user's current voice channels, independent of the bot."""
+    targets = []
+    for guild in getattr(bot, "guilds", None) or []:
+        if getattr(guild, "unavailable", False):
+            continue
+        get_member = getattr(guild, "get_member", None)
+        member = get_member(user_id) if callable(get_member) else None
+        candidate = getattr(getattr(member, "voice", None), "channel", None)
+        channels = [candidate] if candidate is not None else []
+        # Channel.voice_states is backed by Discord's gateway cache, even when
+        # members are not cached. Never infer membership from a requested ID.
+        channels.extend(getattr(guild, "voice_channels", []) or [])
+        channels.extend(getattr(guild, "stage_channels", []) or [])
+        for channel in channels:
+            found = _find_member(channel, user_id) if channel is not None else None
+            if found is not None:
+                targets.append((guild, channel, found))
+                break
+    return targets
+
+
+def voice_targets_public(bot: Any, user_id: int) -> list[dict[str, Any]]:
+    occupied = {str(g.id): str(c.id) for g, c, _ in _iter_bot_channels(bot)}
+    return [{
+        "guild_id": str(guild.id),
+        "guild_name": str(guild.name),
+        "channel_id": str(channel.id),
+        "channel_name": str(channel.name),
+        "can_join": occupied.get(str(guild.id), str(channel.id)) == str(channel.id)
+        and getattr(getattr(channel, "type", None), "name", "") != "stage_voice",
+        "shared": occupied.get(str(guild.id)) == str(channel.id),
+    } for guild, channel, _ in user_voice_targets(bot, user_id)]
