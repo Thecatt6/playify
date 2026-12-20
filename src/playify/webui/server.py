@@ -27,6 +27,7 @@ from .access import (
 )
 from .config import OAUTH_STATE_COOKIE, SESSION_COOKIE
 from .context import WebUIContext
+from .devices import Devices
 from .oauth import OAuthError
 from .security import (
     InvalidToken,
@@ -162,6 +163,9 @@ def _dev_session(ctx: WebUIContext) -> dict[str, Any] | None:
 
 
 def session_from_request(request: web.Request, ctx: WebUIContext) -> dict[str, Any] | None:
+    authorization = request.headers.get("Authorization", "")
+    if authorization.startswith("Bearer "):
+        return request.app["devices"].authenticate(authorization[7:])
     token = request.cookies.get(SESSION_COOKIE)
     if token:
         try:
@@ -422,6 +426,89 @@ async def handle_logout(request: web.Request) -> web.Response:
     response = web.json_response({"ok": True})
     response.del_cookie(SESSION_COOKIE, path="/")
     return response
+
+
+async def handle_device_link(request):
+    ctx = request.app["ctx"]
+    if not _is_same_origin(request, ctx):
+        raise ApiError(403, "bad_origin")
+    payload = require_session(request, ctx)
+    if payload.get("dev") or not request.cookies.get(SESSION_COOKIE) or request.headers.get("Authorization"):
+        raise ApiError(403, "browser_login_required")
+    _check_rate_limit(_user_id(payload), "device_link")
+    try:
+        code = request.app["devices"].issue(payload)
+    except ValueError as exc:
+        raise ApiError(429, "too_many_links") from exc
+    return web.json_response({"ok": True, "code": code, "expires_in": 300})
+
+
+async def handle_device_redeem(request):
+    body = await read_json(request)
+    code = body.get("code")
+    if not isinstance(code, str) or len(code) > 128:
+        raise ApiError(400, "invalid_code")
+    token = await request.app["devices"].redeem(code)
+    if not token:
+        raise ApiError(401, "invalid_code", "Pairing code expired or already used.")
+    return web.json_response({"ok": True, "token": token})
+
+
+async def handle_device_revoke(request):
+    ctx = request.app["ctx"]
+    payload = require_session(request, ctx)
+    if not _is_same_origin(request, ctx):
+        raise ApiError(403, "bad_origin")
+    authorization = request.headers.get("Authorization", "")
+    if authorization.startswith("Bearer "):
+        await request.app["devices"].revoke(token=authorization[7:])
+    elif request.cookies.get(SESSION_COOKIE) and not payload.get("dev"):
+        await request.app["devices"].revoke(user=str(_user_id(payload)))
+    else:
+        raise ApiError(403, "browser_login_required")
+    for event in request.app["presence_events"]:
+        event.set()
+    return web.json_response({"ok": True})
+
+
+async def handle_presence(request):
+    ctx = request.app["ctx"]
+    if not _is_same_origin(request, ctx):
+        raise ApiError(403, "bad_origin")
+    require_session(request, ctx)
+    ws = web.WebSocketResponse(heartbeat=25, max_msg_size=1024)
+    await ws.prepare(request)
+    changed = asyncio.Event()
+    request.app["presence_events"].add(changed)
+    async def push():
+        previous = None
+        while not ws.closed:
+            changed.clear()
+            identity = session_from_request(request, ctx)
+            if identity is None:
+                await ws.close(code=4001, message=b"Sign in again")
+                return
+            data = [s.public() for s in resolve_sessions(ctx.bot, _user_id(identity), _profile(identity))]
+            if data != previous:
+                await ws.send_json({"type": "presence", "sessions": data})
+                previous = data
+            try:
+                await asyncio.wait_for(changed.wait(), timeout=10)
+            except asyncio.TimeoutError:
+                pass
+    async def read():
+        async for _ in ws:
+            pass
+    tasks = [asyncio.create_task(push()), asyncio.create_task(read())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        request.app["presence_events"].discard(changed)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await ws.close()
+    return ws
 
 
 async def handle_public_config(request: web.Request) -> web.Response:
@@ -746,6 +833,8 @@ async def handle_websocket(request: web.Request) -> web.WebSocketResponse:
     )
 
     stop = asyncio.Event()
+    changed = asyncio.Event()
+    request.app["presence_events"].add(changed)
     last_signature = {"value": ""}
 
     async def push_state(current_session: Any, *, force: bool = False) -> None:
@@ -761,6 +850,10 @@ async def handle_websocket(request: web.Request) -> web.WebSocketResponse:
 
     async def pusher() -> None:
         while not stop.is_set():
+            changed.clear()
+            if session_from_request(request, ctx) is None:
+                await ws.close(code=4001, message=b"Sign in again")
+                break
             current = resolve_session(ctx.bot, user_id, guild_id, profile)
             if current is None:
                 await send(
@@ -772,7 +865,10 @@ async def handle_websocket(request: web.Request) -> web.WebSocketResponse:
                 stop.set()
                 break
             await push_state(current)
-            await asyncio.sleep(1.0)
+            try:
+                await asyncio.wait_for(changed.wait(), timeout=1.0)
+            except asyncio.TimeoutError:
+                pass
 
     async def reader() -> None:
         async for message in ws:
@@ -797,6 +893,9 @@ async def handle_websocket(request: web.Request) -> web.WebSocketResponse:
             if kind != "action":
                 continue
 
+            if session_from_request(request, ctx) is None:
+                await ws.close(code=4001, message=b"Sign in again")
+                break
             request_id = incoming.get("request_id")
             action = str(incoming.get("action") or "")
             data = incoming.get("data") if isinstance(incoming.get("data"), dict) else {}
@@ -859,6 +958,7 @@ async def handle_websocket(request: web.Request) -> web.WebSocketResponse:
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
+        request.app["presence_events"].discard(changed)
         _ws_connections = max(0, _ws_connections - 1)
         stop.set()
         for task in tasks:
@@ -877,6 +977,18 @@ async def handle_websocket(request: web.Request) -> web.WebSocketResponse:
 def create_app(ctx: WebUIContext) -> web.Application:
     app = web.Application(middlewares=[error_middleware, hardening_middleware])
     app["ctx"] = ctx
+    app["devices"] = Devices(ctx.config.device_store)
+    app["presence_events"] = set()
+    async def voice_changed(member, before, after):
+        if getattr(before, "channel", None) != getattr(after, "channel", None):
+            for event in app["presence_events"]:
+                event.set()
+    async def startup(app):
+        await app["devices"].load()
+        register = getattr(ctx.bot, "add_listener", None)
+        if callable(register):
+            register(voice_changed, "on_voice_state_update")
+    app.on_startup.append(startup)
 
     app.router.add_get("/", handle_index)
     app.router.add_get("/healthz", handle_health)
@@ -895,6 +1007,13 @@ def create_app(ctx: WebUIContext) -> web.Application:
     app.router.add_get("/api/diagnostics", handle_diagnostics)
     app.router.add_post("/api/action", handle_action)
     app.router.add_get("/ws", handle_websocket)
+    app.router.add_get("/ws/presence", handle_presence)
+    app.router.add_post("/api/device/link", handle_device_link)
+    app.router.add_post("/api/device/redeem", handle_device_redeem)
+    app.router.add_post("/api/device/revoke", handle_device_revoke)
+    async def handle_deck(request):
+        return web.FileResponse(STATIC_DIR / "deck.html", headers={"Cache-Control": "no-cache", "Content-Security-Policy": CSP})
+    app.router.add_get("/deck", handle_deck)
 
     async def handle_favicon(_request: web.Request) -> web.Response:
         return web.FileResponse(STATIC_DIR / "favicon.svg")
@@ -923,6 +1042,9 @@ def create_app(ctx: WebUIContext) -> web.Application:
     app.router.add_static("/static/", STATIC_DIR, show_index=False, append_version=False)
 
     async def _cleanup(app: web.Application) -> None:
+        unregister = getattr(ctx.bot, "remove_listener", None)
+        if callable(unregister):
+            unregister(voice_changed, "on_voice_state_update")
         await ctx.oauth.close()
 
     app.on_cleanup.append(_cleanup)

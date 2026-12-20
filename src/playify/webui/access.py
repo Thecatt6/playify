@@ -305,6 +305,18 @@ def _find_member(
     """
     profile = profile or {}
 
+    # The channel gateway voice-state map proves presence without member cache.
+    channel_states = getattr(channel, "voice_states", None)
+    if isinstance(channel_states, dict):
+        if user_id not in channel_states:
+            return None
+        guild = getattr(channel, "guild", None)
+        get_member = getattr(guild, "get_member", None)
+        member = get_member(user_id) if callable(get_member) else None
+        return member or _cached_member(getattr(guild, "id", 0), user_id) or _VoiceMember(
+            user_id, profile.get("name", ""), profile.get("avatar")
+        )
+
     for member in _channel_members(channel):
         if getattr(member, "id", None) == user_id:
             return member

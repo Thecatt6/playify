@@ -1045,3 +1045,27 @@ def test_watchdog_only_heals_missing_connections(world: World):
     world.guild.me = None
     world.guild.voice_client = None
     assert _should_heal(world.guild, world.state, world.player) is False
+
+
+async def test_pairing_one_time_and_revocable(app_bundle):
+    client = app_bundle.client
+    headers = auth_headers(app_bundle.ctx)
+    response = await client.post("/api/device/link", json={}, headers=headers)
+    assert response.status == 200
+    code = (await response.json())["code"]
+    response = await client.post("/api/device/redeem", json={"code": code})
+    assert response.status == 200
+    token = (await response.json())["token"]
+    native = {"Authorization": f"Bearer {token}"}
+    assert (await client.get("/api/me", headers=native)).status == 200
+    assert (await client.post("/api/device/redeem", json={"code": code})).status == 401
+    assert (await client.post("/api/device/revoke", json={}, headers=native)).status == 200
+    assert (await client.get("/api/me", headers=native)).status == 401
+
+
+async def test_presence_socket(app_bundle):
+    ws = await app_bundle.client.ws_connect("/ws/presence", headers=auth_headers(app_bundle.ctx))
+    msg = await ws.receive_json(timeout=2)
+    assert msg["type"] == "presence"
+    assert msg["sessions"][0]["guild_id"] == str(GUILD_ID)
+    await ws.close()

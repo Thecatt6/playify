@@ -1513,3 +1513,16 @@ body.keyboard-open .app { padding-bottom: 42vh; }
 }
 
 .pull-hint[data-visible="true"] { opacity: 1; translate: -50% 4px; }
+
+@media (max-width: 640px) {
+  .topbar { flex-wrap: wrap; gap: 12px; }
+  .topbar-right { max-width: 100%; gap: 6px; }
+  .art-shell { max-width: 240px; align-self: center; }
+  .icon-btn, .btn, .queue-actions button { min-height: 44px; }
+  .layout, .player, .queue, .now { min-width: 0; }
+  input, select { font-size: 16px; }
+}
+@media (pointer: coarse) {
+  body::before { filter: none; }
+  body::after { display: none; }
+}

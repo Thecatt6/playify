@@ -13,7 +13,7 @@ error:
     description: "Playify could not load a stream for this track. Check the bot logs for details."
   format_unavailable:
     title: "No Playable Format"
-    description: "The extractor found no playable format for this track. Update Playify and [check the YouTube requirements](https://alan7383.github.io/playify/troubleshooting/faq/#youtube-tracks-have-no-playable-format) if this happens on YouTube."
+    description: "The extractor found no playable audio format for this track. Update Playify and [check the YouTube requirements](https://alan7383.github.io/playify/troubleshooting/faq/#youtube-tracks-have-no-playable-format) if this happens on YouTube."
   youtube_sign_in:
     title: "YouTube Requires Sign-in"
     description: "YouTube is asking the bot host to sign in. The host can check [the YouTube sign-in guide](https://alan7383.github.io/playify/configuration/youtube-cookies/)."
