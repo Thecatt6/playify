@@ -24,6 +24,9 @@ from .access import (
     needs_member_fetch,
     resolve_session,
     resolve_sessions,
+    user_voice_targets,
+    voice_targets_public,
+    VoiceSession,
 )
 from .config import OAUTH_STATE_COOKIE, SESSION_COOKIE
 from .context import WebUIContext
@@ -41,7 +44,7 @@ logger = logging.getLogger("playify.webui")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 #: Actions that hit the network (and therefore yt-dlp) get a stricter cooldown.
-_HEAVY_ACTIONS = {"play"}
+_HEAVY_ACTIONS = {"play", "join"}
 _HEAVY_COOLDOWN = 1.0
 _DEFAULT_COOLDOWN = 0.25
 _rate_limits: dict[tuple[int, str], float] = {}
@@ -488,9 +491,10 @@ async def handle_presence(request):
             if identity is None:
                 await ws.close(code=4001, message=b"Sign in again")
                 return
-            data = [s.public() for s in resolve_sessions(ctx.bot, _user_id(identity), _profile(identity))]
+            data = {"sessions": [s.public() for s in resolve_sessions(ctx.bot, _user_id(identity), _profile(identity))],
+                    "voice_targets": voice_targets_public(ctx.bot, _user_id(identity))}
             if data != previous:
-                await ws.send_json({"type": "presence", "sessions": data})
+                await ws.send_json({"type": "presence", **data})
                 previous = data
             try:
                 await asyncio.wait_for(changed.wait(), timeout=10)
@@ -555,6 +559,7 @@ async def handle_me(request: web.Request) -> web.Response:
             "bot": _bot_public(ctx),
             "sessions": [session.public() for session in sessions],
             "connected_channels": connected_channels(ctx.bot),
+            "voice_targets": voice_targets_public(ctx.bot, user_id),
             "login": {
                 "oauth": ctx.config.oauth_configured,
                 "dev_bypass": bool(ctx.config.dev_bypass_user_id),
@@ -769,6 +774,50 @@ async def handle_diagnostics(request: web.Request) -> web.Response:
     )
 
 
+async def join_user_channel(request, ctx, payload, guild_id):
+    """Join only the authenticated listener's current channel, without moving an active bot."""
+    user_id = _user_id(payload)
+    locks = request.app["join_locks"]
+    lock = locks.setdefault(guild_id, asyncio.Lock())
+    async with lock:
+        target = next((t for t in user_voice_targets(ctx.bot, user_id) if t[0].id == guild_id), None)
+        if target is None:
+            raise ApiError(403, "not_in_voice", "Join a voice channel in this server first.")
+        guild, channel, member = target
+        current = resolve_session(ctx.bot, user_id, guild_id, _profile(payload))
+        if current and current.connected:
+            return current
+        occupied = next((c for c in connected_channels(ctx.bot) if c["guild_id"] == str(guild_id)), None)
+        if occupied:
+            raise ApiError(409, "bot_busy", "Playify is already connected. Join its channel or use Reconnect.")
+        if getattr(getattr(channel, "type", None), "name", "") == "stage_voice":
+            raise ApiError(409, "stage_not_supported", "Use a regular voice channel for remote joining.")
+        permissions_for = getattr(channel, "permissions_for", None)
+        me = getattr(guild, "me", None)
+        if callable(permissions_for) and me is not None:
+            permissions = permissions_for(me)
+            if not permissions.connect or not permissions.speak:
+                raise ApiError(403, "bot_permissions", "Playify needs Connect and Speak permissions.")
+        try:
+            vc = await channel.connect(timeout=15.0)
+        except Exception as exc:
+            logger.warning("Remote voice join failed in guild %s: %s", guild_id, exc)
+            raise ApiError(409, "voice_connect_failed", "Could not connect to your voice channel.") from exc
+        # The user may move during the Discord connection handshake.
+        if not any(g.id == guild_id and c.id == channel.id for g, c, _ in user_voice_targets(ctx.bot, user_id)):
+            await vc.disconnect(force=True)
+            raise ApiError(403, "voice_changed", "Your voice channel changed during connection.")
+        player = _guild_state(guild_id).music_player
+        player.voice_client = vc
+        session = resolve_session(ctx.bot, user_id, guild_id, _profile(payload))
+        if session is None:
+            session = VoiceSession(guild_id=guild_id, guild_name=guild.name, guild_icon=None,
+                                   channel_id=channel.id, channel_name=channel.name,
+                                   member=member, voice_client=vc)
+        actions_module._refresh_controller(ctx, guild_id)
+        return session
+
+
 async def handle_action(request: web.Request) -> web.Response:
     ctx: WebUIContext = request.app["ctx"]
     payload = require_session(request, ctx)
@@ -777,13 +826,22 @@ async def handle_action(request: web.Request) -> web.Response:
 
     body = await read_json(request)
     guild_id = _guild_id(body.get("guild_id"))
-    session = require_access(ctx, payload, guild_id)
     action = str(body.get("action") or "")
     data = body.get("data") if isinstance(body.get("data"), dict) else {}
     _check_rate_limit(_user_id(payload), action)
+    if action == "play" and not str(data.get("query") or "").strip():
+        raise ApiError(400, "empty_query", "Type a song name or paste a link.")
 
     try:
-        result = await actions_module.dispatch(ctx, action, data, session)
+        if action in {"join", "play"}:
+            session = resolve_session(ctx.bot, _user_id(payload), guild_id, _profile(payload))
+            if session is None or action == "join":
+                session = await join_user_channel(request, ctx, payload, guild_id)
+        else:
+            session = require_access(ctx, payload, guild_id)
+        if action == "play":
+            data = {**data, "voice_user_id": _user_id(payload)}
+        result = {"ok": True, "message": "Connected to your voice channel."} if action == "join" else await actions_module.dispatch(ctx, action, data, session)
     except actions_module.ActionError as exc:
         raise ApiError(exc.status, "action_failed", exc.message) from exc
     for event in request.app["presence_events"]:
@@ -916,6 +974,8 @@ async def handle_websocket(request: web.Request) -> web.WebSocketResponse:
                 break
             try:
                 _check_rate_limit(user_id, action)
+                if action == "play":
+                    data = {**data, "voice_user_id": user_id}
                 result = await actions_module.dispatch(ctx, action, data, current)
                 await send(
                     {
@@ -981,6 +1041,7 @@ def create_app(ctx: WebUIContext) -> web.Application:
     app["ctx"] = ctx
     app["devices"] = Devices(ctx.config.device_store)
     app["presence_events"] = set()
+    app["join_locks"] = {}
     async def voice_changed(member, before, after):
         if getattr(before, "channel", None) != getattr(after, "channel", None):
             for event in app["presence_events"]:

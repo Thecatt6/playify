@@ -46,18 +46,32 @@ jobs:
           java-version: '17'
       - name: Generate native runners
         run: flutter create --no-pub --project-name playify_deck --org com.playify.deck --platforms=${{ matrix.platform }} .
-      - name: Android network access
+      - name: Android remote media session
         if: matrix.platform == 'android'
         run: |
-          python - <<'PY'
+          python - <<'PYCODE'
           from pathlib import Path
           p = Path('android/app/src/main/AndroidManifest.xml')
           s = p.read_text()
-          if 'android.permission.INTERNET' not in s:
-              s = s.replace('<application', '<uses-permission android:name="android.permission.INTERNET"/>\n    <application', 1)
-          s = s.replace('android:label="playify_deck"', 'android:label="Playify Deck"')
+          for permission in ('INTERNET', 'WAKE_LOCK', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK'):
+              if 'android.permission.' + permission not in s:
+                  s = s.replace('<application', f'<uses-permission android:name="android.permission.{permission}"/>\n    <application', 1)
+          s = s.replace('android:label="playify_deck"', 'android:label="Playify"')
+          s = s.replace('android:name=".MainActivity"', 'android:name="com.ryanheise.audioservice.AudioServiceActivity"')
+          s = s.replace('</application>', """
+              <service android:name="com.ryanheise.audioservice.AudioService"
+                  android:foregroundServiceType="mediaPlayback" android:exported="true">
+                  <intent-filter><action android:name="android.media.browse.MediaBrowserService"/></intent-filter>
+              </service>
+              <receiver android:name="com.ryanheise.audioservice.MediaButtonReceiver" android:exported="true">
+                  <intent-filter><action android:name="android.intent.action.MEDIA_BUTTON"/></intent-filter>
+              </receiver>
+          </application>""")
           p.write_text(s)
-          PY
+          PYCODE
+      - name: Windows Rust toolchain
+        if: matrix.platform == 'windows'
+        run: rustup toolchain install stable --profile minimal
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos lib
       - name: Build Linux
