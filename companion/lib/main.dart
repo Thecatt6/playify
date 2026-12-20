@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'system_media.dart';
+import 'song_lookup.dart';
 
 final systemMedia = SystemMedia();
 Future<void> main() async {
@@ -26,6 +27,7 @@ class Deck extends StatefulWidget {
 class _DeckState extends State<Deck> {
   final secure = const FlutterSecureStorage();
   final host = TextEditingController(), code = TextEditingController(), query = TextEditingController();
+  late final SongLookup lookup = SongLookup((path) => api(path));
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
   String base = '', token = '', guild = '', status = 'Connecting…';
   List<dynamic> sessions = [], voiceTargets = [];
@@ -105,6 +107,7 @@ class _DeckState extends State<Deck> {
   Future<void> connect() async {
     if (!mounted || token.isEmpty) return;
     final id = ++generation;
+    lookup.clear();
     ++playerGeneration; retry?.cancel();
     await presence?.close(); presence = null;
     await player?.close(); player = null;
@@ -130,6 +133,7 @@ class _DeckState extends State<Deck> {
   }
   void reconnect(int id) {
     if (!mounted || id != generation || token.isEmpty) return;
+    lookup.clear();
     setState(() {snapshot = null; opening = false; status = 'Reconnecting…';});
     systemMedia.publish(null);
     retry?.cancel(); retry = Timer(const Duration(seconds: 2), connect);
@@ -138,6 +142,7 @@ class _DeckState extends State<Deck> {
     if (!mounted) return;
     final wasShared = shared;
     setState(() {sessions = next; voiceTargets = targets;});
+    if (!shared && !canJoin) lookup.clear();
     final available = choices;
     final selected = available.any((s) => s['guild_id'] == guild)
         ? guild : (available.isEmpty ? '' : available.first['guild_id'] as String);
@@ -149,6 +154,7 @@ class _DeckState extends State<Deck> {
   }
   Future<void> selectGuild(String selected) async {
     final id = ++playerGeneration, connection = generation;
+    lookup.clear();
     guild = selected; opening = true; dragItems = null; dragRevision = null; seekPreview = null;
     final old = player; player = null; await old?.close();
     if (!mounted || id != playerGeneration) return;
@@ -180,6 +186,7 @@ class _DeckState extends State<Deck> {
     ++generation; ++playerGeneration; retry?.cancel();
     final a = presence, b = player;
     presence = null; player = null;
+    lookup.clear(forgetCache: true); query.clear();
     token = ''; guild = ''; sessions = []; voiceTargets = []; snapshot = null;
     systemMedia.publish(null);
     await a?.close(); await b?.close(); await secure.delete(key: 'token');
@@ -211,9 +218,125 @@ class _DeckState extends State<Deck> {
     finally {if (mounted && (name == 'join' || name == 'play')) setState(() => joining = false);}
     return false;
   }
-  Future<void> addSong() async {
-    if (query.text.trim().isEmpty) return;
-    if (await action('play', {'query': query.text.trim()})) query.clear();
+  Future<void> addSong([String? selectedUrl, String position = 'end']) async {
+    final text = query.text.trim();
+    final selected = guild;
+    final value = selectedUrl ?? text;
+    if (value.isEmpty || joining) return;
+    if (await action('play', {'query': value, 'position': position})) {
+      if (mounted && query.text.trim() == text && guild == selected) {
+        query.clear();
+        lookup.clear();
+      }
+    }
+  }
+
+  void lookupChanged(String text) {
+    lookup.update(text, (shared || canJoin) ? guild : '');
+  }
+
+  Widget searchPanel(bool playable) {
+    return ListenableBuilder(
+      listenable: lookup,
+      builder: (context, child) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: query,
+            enabled: playable && !joining,
+            decoration: InputDecoration(
+              labelText: 'Song title or link',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: query.text.isEmpty ? null : IconButton(
+                tooltip: 'Clear search',
+                icon: const Icon(Icons.close),
+                onPressed: () { query.clear(); lookup.clear(); },
+              ),
+            ),
+            textInputAction: TextInputAction.search,
+            onChanged: lookupChanged,
+            onSubmitted: (_) { if (playable) addSong(); },
+          ),
+          if (playable && lookup.visible) ...[
+            const SizedBox(height: 8),
+            if (lookup.suggestions.isNotEmpty)
+              Wrap(spacing: 6, runSpacing: 4, children: lookup.suggestions.map((suggestion) =>
+                ActionChip(
+                  label: Text(suggestion),
+                  onPressed: joining ? null : () {
+                    query.text = suggestion;
+                    query.selection = TextSelection.collapsed(offset: suggestion.length);
+                    lookupChanged(suggestion);
+                  },
+                ),
+              ).toList()),
+            if (lookup.loading) const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: LinearProgressIndicator(),
+            ),
+            if (lookup.failed) const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text('Search unavailable. You can still add a song by title or link.'),
+            ),
+            if (!lookup.loading && !lookup.failed && lookup.results.isEmpty)
+              const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Text('No matching songs.')),
+            if (lookup.results.isNotEmpty)
+              Card(
+                clipBehavior: Clip.antiAlias,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 340),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    padding: EdgeInsets.zero,
+                    itemCount: lookup.results.length,
+                    separatorBuilder: (context, index) => const Divider(height: 1),
+                    itemBuilder: (context, index) {
+                      final track = lookup.results[index];
+                      final url = track['url'] as String;
+                      final meta = [
+                        track['artist']?.toString(),
+                        track['platform']?.toString(),
+                        if ((track['duration'] as num? ?? 0) > 0) timeLabel(track['duration'] as num),
+                      ].whereType<String>().where((s) => s.isNotEmpty).join(' · ');
+                      return ListTile(
+                        enabled: !joining,
+                        leading: SizedBox(width: 48, height: 48, child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: track['thumbnail'] == null ? const Icon(Icons.music_note) : Image.network(
+                            '$base/thumb?u=${Uri.encodeQueryComponent(track['thumbnail'].toString())}',
+                            headers: {'Authorization': 'Bearer $token'},
+                            fit: BoxFit.cover,
+                            errorBuilder: (context, error, stackTrace) => const Icon(Icons.music_note),
+                          ),
+                        )),
+                        title: Text(track['title']?.toString() ?? 'Unknown track',
+                          maxLines: 2, overflow: TextOverflow.ellipsis),
+                        subtitle: Text(meta, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        onTap: joining ? null : () => addSong(url),
+                        trailing: PopupMenuButton<String>(
+                          enabled: !joining,
+                          tooltip: 'Queue position',
+                          onSelected: (position) => addSong(url, position),
+                          itemBuilder: (context) => const [
+                            PopupMenuItem(value: 'end', child: Text('Add to queue')),
+                            PopupMenuItem(value: 'next', child: Text('Play next')),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+          ],
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: playable && !joining ? addSong : null,
+            icon: const Icon(Icons.playlist_add),
+            label: Text(joining ? 'Loading…' : 'Add to queue'),
+          ),
+        ],
+      ),
+    );
   }
   Future<void> reorder(int oldIndex, int newIndex) async {
     final items = List<dynamic>.from(dragItems ?? (snapshot?['queue']?['items'] as List? ?? []));
@@ -247,7 +370,7 @@ class _DeckState extends State<Deck> {
   void dispose() {
     ++generation; ++playerGeneration; retry?.cancel(); presence?.close(); player?.close();
     unawaited(systemMedia.dispose());
-    client.close(force: true); host.dispose(); code.dispose(); query.dispose(); super.dispose();
+    lookup.dispose(); client.close(force: true); host.dispose(); code.dispose(); query.dispose(); super.dispose();
   }
   String timeLabel(num seconds) {
     final value = seconds.round().clamp(0, 999999);
@@ -358,9 +481,7 @@ class _DeckState extends State<Deck> {
               ]),
             ]))),
             const SizedBox(height: 12),
-            TextField(controller: query, decoration: const InputDecoration(labelText: 'Song title or link', prefixIcon: Icon(Icons.search)), onSubmitted: (_) => playable ? addSong() : null),
-            const SizedBox(height: 8),
-            FilledButton.icon(onPressed: playable && !joining ? addSong : null, icon: const Icon(Icons.playlist_add), label: Text(joining ? 'Loading…' : 'Add to queue')),
+            searchPanel(playable),
             const SizedBox(height: 24),
             if (connected) queuePanel(),
           ],

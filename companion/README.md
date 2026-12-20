@@ -17,3 +17,7 @@ Drag the queue handles to reorder tracks, or use each track's menu to play or re
 System media integration uses Android MediaSession, Linux MPRIS (including KDE Plasma) and Windows SMTC. The media controls send authenticated commands to the bot; the companion does not decode or output music. Android also exposes the bot's remote volume. Use the speaker icon to disable OS media integration. The app must remain running/connected for system commands to work. Windows publishes the timeline but does not support seeking from SMTC in this implementation. Artwork stays inside the app via the authenticated thumbnail proxy.
 
 These integrations require device-level testing in addition to the automated package builds.
+
+## Live song search
+
+Type at least two characters to get autocomplete and song results from the same API as the Web UI. Choose a suggestion to refine the search, tap a track to add it, or use its menu to play it next. Search is available from eligible voice channels before the bot joins. Paste direct URLs to queue them without searching.
