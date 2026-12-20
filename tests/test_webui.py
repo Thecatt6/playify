@@ -1069,3 +1069,19 @@ async def test_presence_socket(app_bundle):
     assert msg["type"] == "presence"
     assert msg["sessions"][0]["guild_id"] == str(GUILD_ID)
     await ws.close()
+
+
+async def test_device_credentials_persist_and_revoke(tmp_path):
+    from src.playify.webui.devices import Devices
+    path = tmp_path / "devices.json"
+    first = Devices(path)
+    code = first.issue({"sub": "7", "name": "Listener"})
+    token = await first.redeem(code)
+    assert token not in path.read_text()
+    second = Devices(path)
+    await second.load()
+    assert second.authenticate(token)["sub"] == "7"
+    await second.revoke(user="7")
+    third = Devices(path)
+    await third.load()
+    assert third.authenticate(token) is None

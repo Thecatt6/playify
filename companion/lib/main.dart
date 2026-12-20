@@ -228,7 +228,7 @@ class _DeckState extends State<Deck> {
               const SizedBox(height: 10), Text(snapshot == null ? '—' : 'Volume ' + volume.round().toString() + '%'),
             ]))),
             const SizedBox(height: 14),
-            GridView.count(crossAxisCount: 3, childAspectRatio: 1.15,
+            GridView.count(crossAxisCount: MediaQuery.sizeOf(context).width >= 650 ? 5 : 3, childAspectRatio: 1.15,
               crossAxisSpacing: 10, mainAxisSpacing: 10, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), children: [
                 key(Icons.skip_previous, 'Previous', () => action('previous')),
                 key(playback['state'] == 'playing' ? Icons.pause : Icons.play_arrow, 'Play / pause', () => action('toggle'), active: playback['state'] == 'playing'),

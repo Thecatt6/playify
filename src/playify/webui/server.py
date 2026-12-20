@@ -786,6 +786,8 @@ async def handle_action(request: web.Request) -> web.Response:
         result = await actions_module.dispatch(ctx, action, data, session)
     except actions_module.ActionError as exc:
         raise ApiError(exc.status, "action_failed", exc.message) from exc
+    for event in request.app["presence_events"]:
+        event.set()
     return web.json_response(result)
 
 
