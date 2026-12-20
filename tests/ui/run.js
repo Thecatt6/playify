@@ -547,7 +547,8 @@ async function mainScenario() {
     $("gateText").textContent.includes("Other Server") && $("gateText").textContent.includes("/play"),
     $("gateText").textContent
   );
-  check("no pointless switch when no other session exists", sockets.length === 1);
+  check("no pointless switch when no other session exists", sockets.filter(socket => socket.url.includes("guild_id=")).length === 1);
+  check("presence websocket waits for voice events", sockets.some(socket => socket.url.endsWith("/ws/presence")));
 
   console.log("\n[hiding]");
   input.value = "";

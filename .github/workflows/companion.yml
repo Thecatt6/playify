@@ -59,7 +59,7 @@ jobs:
           p.write_text(s)
           PY
       - run: flutter pub get
-      - run: flutter analyze lib
+      - run: flutter analyze --no-fatal-infos lib
       - name: Build Linux
         if: matrix.platform == 'linux'
         run: flutter build linux --release

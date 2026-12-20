@@ -197,3 +197,6 @@ Bugs, features, pull requests - all welcome.
 <p align="center">
   made with love by <a href="https://github.com/alan7383">alan7383</a>
 </p>
+## Playify Deck companion
+
+Open `/deck` on your Web UI for a touch-friendly control grid, or pair the native Windows, Linux and Android companion using the **Link app** button. Device credentials remain linked until revoked and actions still require live voice-channel membership. See [companion setup and builds](companion/README.md).
