@@ -577,11 +577,34 @@ async def handle_state(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "state": snapshot})
 
 
+def require_search_access(ctx: WebUIContext, payload: dict[str, Any], guild_id: int):
+    """Allow lookup before joining, but only from an eligible voice channel."""
+    user_id = _user_id(payload)
+    shared = resolve_session(ctx.bot, user_id, guild_id, _profile(payload))
+    if shared is not None:
+        return shared
+
+    allowed = any(
+        item["guild_id"] == str(guild_id) and item["can_join"]
+        for item in voice_targets_public(ctx.bot, user_id)
+    )
+    if allowed:
+        for guild, channel, member in user_voice_targets(ctx.bot, user_id):
+            if guild.id == guild_id:
+                # Read-only search needs the guild ID for its cache, not a voice client.
+                return VoiceSession(
+                    guild_id=guild_id, guild_name=guild.name, guild_icon=None,
+                    channel_id=channel.id, channel_name=channel.name,
+                    connected=False, member=member,
+                )
+    return require_access(ctx, payload, guild_id)
+
+
 async def handle_search(request: web.Request) -> web.Response:
     ctx: WebUIContext = request.app["ctx"]
     payload = require_session(request, ctx)
     guild_id = _guild_id(request.query.get("guild_id"))
-    session = require_access(ctx, payload, guild_id)
+    session = require_search_access(ctx, payload, guild_id)
     _check_rate_limit(_user_id(payload), "search")
 
     query = (request.query.get("q") or "").strip()
@@ -694,7 +717,8 @@ async def handle_suggest(request: web.Request) -> web.Response:
     ctx: WebUIContext = request.app["ctx"]
     payload = require_session(request, ctx)
     guild_id = _guild_id(request.query.get("guild_id"))
-    require_access(ctx, payload, guild_id)
+    require_search_access(ctx, payload, guild_id)
+    _check_rate_limit(_user_id(payload), "suggest")
 
     query = (request.query.get("q") or "").strip()
     try:

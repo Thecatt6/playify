@@ -74,6 +74,7 @@ jobs:
         run: rustup toolchain install stable --profile minimal
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos lib
+      - run: flutter test test/song_lookup_test.dart
       - name: Build Linux
         if: matrix.platform == 'linux'
         env:

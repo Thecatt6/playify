@@ -1166,3 +1166,42 @@ async def test_remote_join_does_not_move_bot_from_other_channel(app_bundle):
     })
     assert response.status == 409
     assert world.vc.channel is world.channel
+
+
+async def test_lookup_before_bot_joins_voice(app_bundle, monkeypatch):
+    world = app_bundle.world
+    world.bot.voice_clients = []
+    world.player.voice_client = None
+
+    async def suggest(query):
+        assert query == 'daft'
+        return ['daft punk']
+
+    async def search(ctx, session, query):
+        assert session.guild_id == GUILD_ID
+        assert session.connected is False
+        return [{'title': 'Daft Punk', 'url': 'https://example.com/song'}]
+
+    monkeypatch.setattr(actions, 'suggest', suggest)
+    monkeypatch.setattr(actions, 'search', search)
+    for endpoint, key in [('suggest', 'suggestions'), ('search', 'results')]:
+        response = await app_bundle.client.get(
+            f'/api/{endpoint}?guild_id={GUILD_ID}&q=daft',
+            headers=auth_headers(app_bundle.ctx),
+        )
+        assert response.status == 200
+        assert (await response.json())[key]
+    assert world.bot.voice_clients == []
+
+
+async def test_lookup_denied_when_bot_is_in_another_channel(app_bundle):
+    world = app_bundle.world
+    other = Channel(6, 'Other', world.guild, [world.listener])
+    world.channel.members.remove(world.listener)
+    world.listener.voice.channel = other
+    for endpoint in ('suggest', 'search'):
+        response = await app_bundle.client.get(
+            f'/api/{endpoint}?guild_id={GUILD_ID}&q=daft',
+            headers=auth_headers(app_bundle.ctx),
+        )
+        assert response.status == 403
