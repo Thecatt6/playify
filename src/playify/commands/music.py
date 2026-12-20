@@ -313,10 +313,10 @@ async def play(interaction: discord.Interaction, query: str):
             return
 
         queue_item = {
-            "url": info.get("webpage_url", info.get("url", "#")),
-            "title": info.get("original_title") or info.get("title", "Unknown Title"),
+            "url": info.get("webpage_url") or info.get("url") or "#",
+            "title": info.get("original_title") or info.get("title") or "Unknown Title",
             "artist": info.get("original_artist") or info.get("artist") or info.get("uploader"),
-            "webpage_url": info.get("webpage_url", info.get("url", "#")),
+            "webpage_url": info.get("webpage_url") or info.get("url") or "#",
             "thumbnail": info.get("thumbnail"),
             "is_single": True,
             "requester": interaction.user,
@@ -522,11 +522,11 @@ async def play(interaction: discord.Interaction, query: str):
     except yt_dlp.utils.DownloadError as error:
         logger.warning("[%s] Could not add track via /play: %s", guild_id, error)
         music_player.last_error = f"{type(error).__name__}: {error}"[:400]
-        emoji, title_key, description_key = parse_yt_dlp_error(str(error))
+        error_key = parse_yt_dlp_error(str(error)) or "error.generic_access"
         await interaction.followup.send(
             embed=Embed(
-                title=f"{emoji} {get_messages(title_key, guild_id)}",
-                description=get_messages(description_key, guild_id),
+                title=get_messages(f"{error_key}.title", guild_id),
+                description=get_messages(f"{error_key}.description", guild_id),
                 color=0xFF9AA2 if is_kawaii else discord.Color.red(),
             ),
             ephemeral=True,
@@ -936,10 +936,10 @@ async def play_next(
                 raise Exception("Could not find any video or track information.")
 
             queue_item = {
-                "url": info.get("webpage_url", info.get("url")),
-                "title": track_name if is_platform_link else info.get("title", "Unknown Title"),
+                "url": info.get("webpage_url") or info.get("url") or "#",
+                "title": track_name if is_platform_link else (info.get("title") or "Unknown Title"),
                 "artist": artist_name if is_platform_link else (info.get("artist") or info.get("uploader")),
-                "webpage_url": info.get("webpage_url", info.get("url")),
+                "webpage_url": info.get("webpage_url") or info.get("url") or "#",
                 "thumbnail": info.get("thumbnail"),
                 "is_single": True,
                 "requester": interaction.user,
@@ -985,7 +985,7 @@ async def play_next(
 
         try:
             await file.save(file_path)
-            duration = get_file_duration(file_path)
+            duration = await get_file_duration(file_path)
             queue_item = {
                 "url": file_path,
                 "title": file.filename,
@@ -1071,7 +1071,7 @@ async def now_playing(interaction: discord.Interaction):
                 "queue.now_playing_format.file", guild_id, title=title
             )
         else:
-            url = music_player.current_info.get("webpage_url", music_player.current_url)
+            url = music_player.current_info.get("webpage_url") or music_player.current_url or "#"
             description_text = get_messages(
                 "now_playing_description", guild_id, title=title, url=url
             )
@@ -1246,8 +1246,8 @@ async def skip_autocomplete(
         track_number = i + 1
 
         # Get a display-friendly title
-        display_info = get_track_display_info(track)
-        title = display_info.get("title", "Unknown Title")
+        display_info = get_track_display_info(track, guild_id)
+        title = display_info.get("title") or get_messages("player.unknown_title", guild_id)
 
         # The 'name' is what the user sees, the 'value' is what the bot receives.
         choice_name = f"{track_number}. {title}"
@@ -1342,9 +1342,9 @@ async def skip(
                 await new_queue.put(item)
             music_player.queue = new_queue
 
-        jumped_to_track_info = get_track_display_info(new_queue_list[0])
-        title_to_announce = jumped_to_track_info.get(
-            "title", get_messages("player.a_song_fallback", guild_id)
+        jumped_to_track_info = get_track_display_info(new_queue_list[0], guild_id)
+        title_to_announce = jumped_to_track_info.get("title") or get_messages(
+            "player.a_song_fallback", guild_id
         )
 
         embed = Embed(
@@ -1366,8 +1366,8 @@ async def skip(
     # --- ORIGINAL LOGIC: SKIP TO THE NEXT SONG ---
     if music_player.loop_current:
         # Replaying the current song
-        title = music_player.current_info.get("title", "Unknown Title")
-        url = music_player.current_info.get("webpage_url", music_player.current_url)
+        title = music_player.current_info.get("title") or "Unknown Title"
+        url = music_player.current_info.get("webpage_url") or music_player.current_url or "#"
         description_text = get_messages(
             "player.replay.success_desc", guild_id, title=title, url=url
         )
@@ -1398,7 +1398,7 @@ async def skip(
                 "queue.now_playing_format.file", guild_id, title=next_title
             )
         else:
-            next_url = hydrated_next_info.get("webpage_url", "#")
+            next_url = hydrated_next_info.get("webpage_url") or "#"
             description_text = get_messages(
                 "now_playing_description", guild_id, title=next_title, url=next_url
             )
@@ -1775,7 +1775,7 @@ async def support(interaction: discord.Interaction):
 
     patreon_link = "https://patreon.com/Playify"
     paypal_link = "https://www.paypal.com/paypalme/alanmussot1"
-    discord_server_link = "https://discord.gg/JeH8g6g3cG"
+    issues_link = "https://github.com/alan7383/playify/issues"
     discord_username = "@alananasssss"
 
     embed.add_field(
@@ -1793,8 +1793,8 @@ async def support(interaction: discord.Interaction):
     embed.add_field(name="\u200b", value="\u200b", inline=False)
 
     embed.add_field(
-        name=get_messages("support.discord_title", guild_id),
-        value=get_messages("support.discord_value", guild_id, link=discord_server_link),
+        name=get_messages("support.issues_title", guild_id),
+        value=get_messages("support.issues_value", guild_id, link=issues_link),
         inline=True,
     )
     embed.add_field(
@@ -1805,7 +1805,7 @@ async def support(interaction: discord.Interaction):
         inline=True,
     )
 
-    embed.set_thumbnail(url=bot.user.avatar.url)
+    embed.set_thumbnail(url=bot.user.display_avatar.url)
     embed.set_footer(text=get_messages("support.footer", guild_id))
 
     await interaction.response.send_message(embed=embed, silent=SILENT_MESSAGES)

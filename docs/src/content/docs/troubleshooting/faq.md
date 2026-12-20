@@ -4,6 +4,25 @@ description: Advanced solutions to common issues.
 ---
 
 
+## Why does Discord say "Improper token has been passed"?
+
+Discord rejected the bot token before checking server permissions. Changing OAuth2 scopes or inviting the bot again won't fix this error.
+
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), select the application you invited and open **Bot**.
+2. Copy the bot token. If you no longer have it, use **Reset Token**. This invalidates the previous token everywhere it was used.
+3. Press **C** in Playify and confirm with **Y** if asked. Paste the token alone into **Discord Bot Token** and save. Leave out the `Bot ` prefix, the variable name and quotes. The application ID, public key and OAuth2 client secret are different values.
+4. Alternatively, quit Playify, replace the value of `DISCORD_TOKEN` in the `.env` file next to `start.bat` or `start.sh`, and start Playify again. A system environment variable named `DISCORD_TOKEN` takes priority over the file. For Docker, update the configured secret and recreate the container.
+
+If the problem persists, open a [GitHub issue](https://github.com/alan7383/playify/issues) with your OS, launch method and sanitized error message. Never share your token or `.env`. Reset any token you have exposed.
+
+## YouTube tracks have no playable format
+
+If YouTube reports "Requested format is not available", update Playify and restart it with your usual launcher so it installs the updated yt-dlp dependencies. If you manage the Python environment yourself, run `python -m pip install -U "yt-dlp[default]"` inside the virtual environment used by the bot. Use Python 3.11 or newer for current yt-dlp releases.
+
+For full format support, install a JavaScript runtime and make it available on the bot's `PATH`. Playify enables Deno 2.3+, Node.js 22+ and QuickJS. On a 64-bit Raspberry Pi, Deno or Node.js will work. On Raspberry Pi OS 32-bit on ARMv7, use the Node.js 22 ARMv7 build. The runtime has to be available to the process running Playify, including inside the container if you use Docker. [yt-dlp runtime guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS) · [Node.js 22 releases](https://nodejs.org/dist/latest-v22.x/)
+
+If YouTube asks you to sign in, see the [YouTube sign-in guide](../../configuration/youtube-cookies/). If a video still fails, report the video URL, the bot host's OS and architecture, and the output of `python -m yt_dlp --version` from Playify's environment. Keep cookie files private.
+
 ## The music is lagging / stuttering
 
 **Playify is heavily optimized and almost never lags the host machine.** 

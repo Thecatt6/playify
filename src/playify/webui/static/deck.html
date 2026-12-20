@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Playify Deck</title><link rel="stylesheet" href="/static/deck.css"><script defer src="/static/deck.js"></script></head><body><main>
+<header><div><h1>Playify Deck</h1><p id="status" role="status">Connecting…</p></div><a href="/">Full player</a></header>
+<section class="identity"><a id="login" href="/auth/login" hidden>Sign in with Discord</a><select id="servers" aria-label="Voice channel" hidden></select><button id="link" hidden>Link app</button><button id="revoke" hidden>Unlink all apps</button></section>
+<section id="pairing" hidden><label for="code">Copy this code into the companion app. It expires in 5 minutes.</label><input id="code" readonly><button id="copy">Copy code</button></section>
+<section class="track"><div><p>NOW PLAYING</p><h2 id="track">Nothing playing</h2><p id="artist"></p></div><span id="volume">—</span></section>
+<div class="keys" id="keys">
+<button data-action="previous"><span>⏮</span>Previous</button><button data-action="toggle"><span>▶</span>Play / pause</button><button data-action="skip"><span>⏭</span>Skip</button>
+<button data-action="volume" data-step="-10"><span>−</span>Volume down</button><button data-action="volume" data-step="10"><span>+</span>Volume up</button><button data-action="shuffle"><span>⤨</span>Shuffle</button>
+<button data-action="loop"><span>↻</span>Loop</button><button data-action="autoplay"><span>∞</span>Autoplay</button><button data-action="stop"><span>■</span>Stop</button>
+</div><form id="search"><input id="query" placeholder="Song title or link" aria-label="Song title or link" required><button>Add to queue</button></form><p id="message" role="status"></p></main></body></html>

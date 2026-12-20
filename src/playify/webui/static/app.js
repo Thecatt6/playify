@@ -54,6 +54,8 @@
     duration: 0,
     toastTimer: null,
     gateTimer: null,
+    gateSocket: null,
+    gateBusy: false,
     pollTimer: null,
     lastRecovery: 0,
     lastQueueKey: "",
@@ -146,26 +148,38 @@
     stopGatePolling();
 
     if (options.poll) {
-      app.gateTimer = setInterval(async () => {
+      const refresh = async () => {
+        if (app.gateBusy || !app.gateTimer) return;
+        app.gateBusy = true;
         try {
           const response = await fetch("/api/me", { credentials: "same-origin" });
+          if (response.status === 401) { gateForLogin(); return; }
           if (response.ok) {
             const data = await response.json();
-            if (data.sessions && data.sessions.length) {
-              stopGatePolling();
-              await enterApp(data);
-            }
+            if (data.sessions?.length) await enterApp(data);
           }
-        } catch (_) {
-          /* keep waiting */
-        }
-      }, 4000);
+        } catch (_) {}
+        finally { app.gateBusy = false; }
+      };
+      app.gateTimer = setInterval(refresh, 4000);
+      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const presence = new WebSocket(protocol + "//" + location.host + "/ws/presence");
+      app.gateSocket = presence;
+      presence.onmessage = event => {
+        if (app.gateSocket === presence && JSON.parse(event.data).sessions?.length) refresh();
+      };
+      presence.onclose = event => {
+        if (app.gateSocket === presence && event.code === 4001) gateForLogin();
+      };
+
     }
   };
 
   const stopGatePolling = () => {
     if (app.gateTimer) clearInterval(app.gateTimer);
     app.gateTimer = null;
+    if (app.gateSocket) { app.gateSocket.onclose = null; app.gateSocket.close(); }
+    app.gateSocket = null;
   };
 
   const gateForLogin = (errorCode) => {
@@ -969,6 +983,7 @@
     socket.onclose = (event) => {
       app.ws = null;
       if (!app.wsWanted) return;
+      if (event.code === 4001) { app.wsWanted = false; gateForLogin(); return; }
       if (event.code === 4003) {
         app.wsWanted = false;
         setConnection("offline", "Locked");
@@ -1692,8 +1707,10 @@
 
   /* ----------------------------------------------------------- progress loop */
 
-  const tick = () => {
-    if (app.playing && !app.draggingSeek) {
+  let lastFrame = 0;
+  const tick = (now) => {
+    if (!document.hidden && now - lastFrame >= 100 && app.playing && !app.draggingSeek) {
+      lastFrame = now;
       const elapsed = (performance.now() - app.posAt) / 1000;
       let position = app.pos + elapsed;
       if (app.duration) position = Math.min(position, app.duration);

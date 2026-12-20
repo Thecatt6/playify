@@ -97,7 +97,8 @@ class WebUIConfig:
     client_id: str = ""
     client_secret: str = ""
     session_secret: str = ""
-    session_ttl: int = 12 * 60 * 60
+    session_ttl: int = 30 * 24 * 60 * 60
+    device_store: Path | None = None
     oauth_state_ttl: int = 10 * 60
     secure_cookie: bool = False
     trust_proxy: bool = False
@@ -140,7 +141,8 @@ def load_config() -> WebUIConfig:
         client_id=_env("DISCORD_CLIENT_ID") or _env("WEBUI_DISCORD_CLIENT_ID"),
         client_secret=_env("DISCORD_CLIENT_SECRET") or _env("WEBUI_DISCORD_CLIENT_SECRET"),
         session_secret=_load_or_create_secret(PROJECT_ROOT / "data"),
-        session_ttl=_env_int("WEBUI_SESSION_TTL", 12 * 60 * 60, minimum=300),
+        session_ttl=_env_int("WEBUI_SESSION_TTL", 30 * 24 * 60 * 60, minimum=300),
+        device_store=PROJECT_ROOT / "data" / "webui_devices.json",
         secure_cookie=_env_bool("WEBUI_SECURE_COOKIES", base_url.startswith("https://")),
         trust_proxy=_env_bool("WEBUI_TRUST_PROXY", bool(base_url)),
         dev_bypass_user_id=dev_bypass,
